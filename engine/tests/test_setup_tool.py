@@ -1,5 +1,6 @@
 import errno
 import gzip
+import http.server
 import importlib.util
 import io
 import json
@@ -8,11 +9,13 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import urllib.error
 import zipfile
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
+from typing import ClassVar
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
@@ -35,6 +38,12 @@ def _load(name, filename):
 
 setup = _load("mimvox_setup", "setup.py")
 move_runtime = _load("move_runtime", "move_runtime.py")
+
+
+@pytest.fixture(autouse=True)
+def no_sizes_from_the_internet(monkeypatch):
+    monkeypatch.setattr(setup.Setup, "step_bytes", lambda *_: 0)
+    monkeypatch.setattr(setup.StepMeter, "current", None)
 
 
 @pytest.fixture(autouse=True)
@@ -710,11 +719,155 @@ def test_a_step_reports_progress_from_what_it_writes(tmp_path, monkeypatch, caps
     assert sent[-1]["done"] == 0.97
 
 
-def test_step_sizes_follow_the_device(tmp_path):
-    cpu, gpu = make(tmp_path / "a"), make(tmp_path / "b", gpu=setup.Gpu("cuda"))
-    assert gpu.step_gb("engine_env") > cpu.step_gb("engine_env")
-    assert cpu.step_gb("chatterbox_models") == setup.CLONE_MODELS["chatterbox"]["download_gb"]
-    assert cpu.step_gb("runtime_toml") == 0.0
+def test_a_step_past_its_size_still_reports_what_it_writes(tmp_path, monkeypatch, capsys):
+    used = [10 * 10**9]
+    monkeypatch.setattr(setup, "GUI", True)
+    monkeypatch.setattr(setup.shutil, "disk_usage", lambda _path: SimpleNamespace(used=used[0]))
+    meter = setup.StepMeter(tmp_path, "zonos_env", 1.0)
+    for _ in range(2):
+        used[0] += 2 * 10**9
+        time.sleep(1.2)
+    meter.stop()
+    sent = [json.loads(line.removeprefix("@@mimvox ")) for line in capsys.readouterr().out.splitlines()]
+    assert [e["gb"] for e in sent] == [2.0, 4.0]
+
+
+def a_wheel(**files):
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as wheel:
+        for name, size in files.items():
+            wheel.writestr(name.replace("_", "."), b"x" * size)
+    return data.getvalue()
+
+
+class Ranges(http.server.BaseHTTPRequestHandler):
+    files: ClassVar[dict[str, bytes]] = {}
+
+    def do_GET(self):
+        data = self.files[self.path]
+        first, last = self.headers["Range"].removeprefix("bytes=").split("-")
+        if not first and int(last) > len(data):
+            self.send_error(416)
+            return
+        start = int(first) if first else len(data) - int(last)
+        part = data[start : int(last) + 1 if first and last else None]
+        self.send_response(206)
+        self.send_header("Content-Range", f"bytes {start}-{start + len(part) - 1}/{len(data)}")
+        self.send_header("Content-Length", str(len(part)))
+        self.end_headers()
+        self.wfile.write(part)
+
+    def log_message(self, *_):
+        pass
+
+
+@pytest.fixture
+def package_server():
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Ranges)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_wheel_is_measured_without_downloading_it(package_server, monkeypatch):
+    Ranges.files = {"/a.whl": a_wheel(a_so=1_000_000, b_py=5000, c_py=1)}
+    assert setup.wheel_bytes(f"{package_server}/a.whl") == (1_003_520 + 8192 + 4096, 8192 + 4096)
+    monkeypatch.setattr(setup.RemoteFile, "TAIL", 64)  # the list of files does not fit in the first answer
+    assert setup.wheel_bytes(f"{package_server}/a.whl") == (1_003_520 + 8192 + 4096, 8192 + 4096)
+
+
+def package_server_says(monkeypatch, s, server, cached=()):
+    """Uv's answers for a chatterbox environment of two wheels, "big" also in the engine's."""
+    wheels = {"chatterbox": ("big", "small"), "engine": ("big",)}
+
+    def uv_says(command, _cwd, stdin=""):
+        out = err = ""
+        command = [str(c) for c in command]
+        if "compile" in command:
+            names = wheels["chatterbox" if "chatterbox-tts==0.1.7" in stdin.splitlines() else "engine"]
+            out = "".join(f"{n}==1.0\n" for n in (*names, "source-only"))
+            err = "".join(
+                f"DEBUG Selecting: {n}==1.0 [preference] ({n}-1.0.whl)\n"
+                f"DEBUG No cache entry for: {server}/{n}-1.0.whl.metadata\n"
+                for n in names
+            )
+            err += "DEBUG Selecting: source-only==1.0 [preference] (source-only-1.0.tar.gz)\n"
+        else:
+            pins = [c.partition("==")[0] for c in command if c.endswith("==1.0")]
+            missing = [n for n in pins if n not in cached]
+            err = f"Would download {len(missing)} packages\n" if missing else "Would install 2 packages\n"
+        return SimpleNamespace(stdout=out, stderr=err)
+
+    monkeypatch.setattr(s, "_uv_says", uv_says)
+
+
+@pytest.mark.parametrize(
+    ("cached", "expected"),
+    [((), 1_003_520 + 401_408), (("big",), 401_408), (("big", "small"), 0)],
+)
+def test_only_packages_not_in_the_cache_count(tmp_path, monkeypatch, package_server, cached, expected):
+    Ranges.files = {"/big-1.0.whl": a_wheel(a_so=1_000_000), "/small-1.0.whl": a_wheel(a_so=400_000)}
+    s = make(tmp_path / "data")
+    package_server_says(monkeypatch, s, package_server, cached)
+    assert s._packages_bytes("chatterbox") == expected
+
+
+def test_packages_the_engine_brings_count_once(tmp_path, monkeypatch, package_server):
+    Ranges.files = {"/big-1.0.whl": a_wheel(a_so=1_000_000), "/small-1.0.whl": a_wheel(a_so=400_000)}
+    s = make(tmp_path / "data")
+    package_server_says(monkeypatch, s, package_server)
+    assert s._packages_bytes("chatterbox", with_engine=True) == 401_408
+
+
+def test_packages_install_when_their_size_is_unknown(tmp_path, monkeypatch):
+    s = make(tmp_path / "data")
+    ran, sizes = [], []
+
+    def offline(*_):
+        raise OSError("no network")
+
+    monkeypatch.setattr(setup.StepMeter, "current", SimpleNamespace(expect=sizes.append))
+    monkeypatch.setattr(s, "_packages_bytes", offline)
+    monkeypatch.setattr(s, "must", lambda command, what, cwd: ran.append((command[:3], what, cwd)))
+    s._install_packages("zonos", tmp_path / "python", [], "Installing", tmp_path)
+    assert (ran, sizes) == ([(["uv", "pip", "install"], "Installing", tmp_path)], [])
+
+
+def test_the_size_of_a_component_is_what_the_servers_say(tmp_path, monkeypatch):
+    s = make(tmp_path / "data")
+    write_runtime(s, components=("speech", "omnivoice"))
+    s.omnivoice_model.mkdir(parents=True)
+    (s.omnivoice_model / "model.safetensors").write_bytes(b"x" * 3_000_000)
+    sizes = {"zonos_env": 300_000_000, "zonos_models": 2_400_000_000, "chatterbox_env": None, "llama": 200_000_000}
+    monkeypatch.setattr(s, "step_bytes", lambda step, _with_engine: sizes.get(step, 0))
+    gb = s.component_gb()
+    assert gb["zonos"] == 2.7
+    assert gb["cast"] == gb["translation"] == 0.2
+    assert gb["omnivoice"] == 0.003
+    assert "chatterbox" not in gb
+    assert "speech" not in gb
+
+
+def test_the_space_check_uses_the_real_size(tmp_path, monkeypatch):
+    s = make(tmp_path / "data", components={"speech", "omnivoice"})
+    monkeypatch.setattr(s, "step_bytes", lambda step, _with_engine: 20_000_000_000 if step == "engine_env" else 0)
+    monkeypatch.setattr(s, "free_gb", lambda: 23.0)
+    with pytest.raises(setup.SetupError, match="at least 24 GB"):
+        s.announce()
+    monkeypatch.setattr(s, "free_gb", lambda: 25.0)
+    s.announce()
+    assert s.sizes["engine_env"] == 20.0
+
+
+def test_a_cancelled_environment_is_not_in_place(tmp_path):
+    s = make(tmp_path / "data")
+    py = s.clone_python("zonos")
+    py.parent.mkdir(parents=True)
+    py.write_bytes(b"")
+    assert not s.step_present("zonos_env")
+    s._stamp(s.clone_venv("zonos")).write_text("ok")
+    assert s.step_present("zonos_env")
 
 
 def fetch_names(monkeypatch):
@@ -733,7 +886,6 @@ def test_the_noise_removal_model_is_the_same_on_every_device(tmp_path, monkeypat
     fetched = fetch_names(monkeypatch)
     s = make(tmp_path / "data")
     assert not s.step_present("denoise")
-    assert s.step_gb("denoise") < 0.02
     s.denoise_model()
     s.gpu = setup.Gpu("cuda")
     assert s.step_present("denoise")
