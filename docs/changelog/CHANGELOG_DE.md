@@ -5,6 +5,11 @@
 * **Keine falschen Fehler, während ein Modul installiert wird:** Jeder Tab meldete, dass die Engine nicht läuft, und
   verwies auf **Erneut versuchen**, obwohl es diese Schaltfläche nicht gab. Jetzt sagt die App, dass die Installation
   läuft und die Engine danach von selbst neu startet.
+* **ZONOS3-Mini spricht kurze Zeilen nur einmal:** Eine Zeile mit 3 bis 5 Wörtern wurde oft doppelt gesprochen oder
+  endete in unverständlichem Gemurmel, vor allem mit dem amerikanischen Akzent.
+* **Die Stilmarken von ZONOS3-Mini wirken auf Englisch:** Der Akzent-Konverter löschte `[whisper]`, `[shout]`, `[sad]`,
+  `[happy]` und `[angry]`. ZONOS3-Mini übernimmt aus der Aufnahme nur den Klang der Stimme und spricht deshalb jetzt
+  ohne diesen Konverter; die Auswahl **Akzent** wird dafür nicht angezeigt.
 
 ## 0.12.1
 

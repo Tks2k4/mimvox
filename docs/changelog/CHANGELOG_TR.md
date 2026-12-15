@@ -5,6 +5,11 @@
 * **Modül kurulurken artık yanlış hata yok:** her sekme motorun çalışmadığını söylüyor ve **Yeniden dene** düğmesine
   basılmasını istiyordu, oysa ekranda bu düğme yoktu. Uygulama artık kurulumun sürdüğünü ve motorun kendiliğinden
   yeniden başlayacağını söylüyor.
+* **ZONOS3-Mini kısa cümleleri bir kez söylüyor:** 3-5 kelimelik bir cümle, özellikle Amerikan aksanıyla, çoğu zaman iki
+  kez söyleniyor veya anlaşılmaz seslerle bitiyordu.
+* **ZONOS3-Mini stil işaretleri İngilizcede çalışıyor:** aksan dönüştürücü `[whisper]`, `[shout]`, `[sad]`, `[happy]` ve
+  `[angry]` işaretlerinin etkisini siliyordu. ZONOS3-Mini kayıttan yalnızca sesin tınısını alır; bu yüzden artık o
+  dönüştürücü olmadan konuşuyor ve onun için **Aksan** seçeneği gösterilmiyor.
 
 ## 0.12.1
 

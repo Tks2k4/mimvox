@@ -5,6 +5,11 @@
 * **Bez fałszywych błędów podczas instalacji modułu:** każda karta podawała, że silnik nie działa, i kazała nacisnąć
   **Ponów**, choć tego przycisku nie było na ekranie. Teraz aplikacja informuje, że trwa instalacja, a silnik sam
   uruchomi się ponownie.
+* **ZONOS3-Mini wypowiada krótkie kwestie tylko raz:** kwestia z 3–5 słów była często powtarzana lub kończyła się
+  bełkotem, najczęściej z amerykańskim akcentem.
+* **Znaczniki stylu ZONOS3-Mini działają po angielsku:** konwerter akcentu usuwał `[whisper]`, `[shout]`, `[sad]`,
+  `[happy]` i `[angry]`. ZONOS3-Mini bierze z próbki tylko barwę głosu, więc teraz mówi bez tego konwertera, a wybór
+  **Akcent** nie jest dla niego pokazywany.
 
 ## 0.12.1
 

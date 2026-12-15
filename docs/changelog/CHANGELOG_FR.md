@@ -5,6 +5,11 @@
 * **Plus de fausses erreurs pendant l'installation d'un module :** chaque onglet indiquait que le moteur ne fonctionnait
   pas et demandait d'appuyer sur **Réessayer**, alors que ce bouton n'était pas à l'écran. L'application indique
   maintenant que l'installation est en cours et que le moteur redémarrera de lui-même.
+* **ZONOS3-Mini dit les phrases courtes une seule fois :** une phrase de 3 à 5 mots était souvent répétée ou finissait
+  en charabia, surtout avec l'accent américain natif.
+* **Les marques de style de ZONOS3-Mini fonctionnent en anglais :** le convertisseur d'accent effaçait `[whisper]`,
+  `[shout]`, `[sad]`, `[happy]` et `[angry]`. ZONOS3-Mini ne prend dans l'extrait que le timbre de la voix ; il parle
+  donc maintenant sans ce convertisseur, et le choix **Accent** n'est pas affiché pour lui.
 
 ## 0.12.1
 

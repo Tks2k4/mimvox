@@ -5,6 +5,11 @@
 * **Tidak ada lagi galat palsu saat modul dipasang:** setiap tab menyatakan mesin tidak berjalan dan meminta menekan
   **Coba lagi**, padahal tombol itu tidak ada di layar. Kini aplikasi menyatakan bahwa penyiapan sedang berjalan dan
   mesin akan mulai lagi dengan sendirinya.
+* **ZONOS3-Mini mengucapkan kalimat pendek satu kali saja:** kalimat berisi 3 sampai 5 kata sering diucapkan dua kali
+  atau diakhiri ocehan tidak jelas, terutama dengan aksen Amerika.
+* **Tanda gaya ZONOS3-Mini berfungsi dalam bahasa Inggris:** pengonversi aksen menghapus `[whisper]`, `[shout]`,
+  `[sad]`, `[happy]`, dan `[angry]`. ZONOS3-Mini hanya mengambil warna suara dari klip, jadi kini berbicara tanpa
+  pengonversi itu, dan pilihan **Aksen** tidak ditampilkan untuknya.
 
 ## 0.12.1
 
