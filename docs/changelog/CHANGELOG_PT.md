@@ -13,6 +13,10 @@
   `do 5 km` e `Karel IV.`.
 * **O aplicativo em tcheco:** todas as telas, as mensagens do mecanismo de fala, as notas de versão e o README. Em um
   sistema em tcheco, ele é escolhido na primeira inicialização; a bandeira na barra superior muda para ele.
+* **O treinamento de voz usa uma GPU Intel também sem git:** a instalação só conseguia prepará-lo para GPUs Intel em um
+  computador com git; nos outros, ele rodava no processador. Em um computador com GPU Intel, um Mimvox já instalado pede
+  para executar a instalação de novo. Quando a GPU não consegue fazer uma etapa do treinamento, o processador continua.
+  O treinamento em uma GPU Intel também ficou mais rápido e ocupa menos memória.
 
 ## 0.12.2
 

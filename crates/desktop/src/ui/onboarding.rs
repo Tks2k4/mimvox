@@ -343,20 +343,24 @@ fn required_runtime() -> Option<u32> {
     text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#'))?.parse().ok()
 }
 
-/// Runtimes set up before the version was recorded count as 1.
-fn installed_runtime() -> u32 {
-    runtime_toml_path()
-        .read_to_string()
-        .ok()
-        .and_then(|t| t.parse::<toml::Table>().ok())
-        .and_then(|t| t.get("setup")?.get("runtime_version")?.as_integer())
-        .map_or(1, |v| v.max(0) as u32)
-}
-
 fn runtime_outdated() -> bool {
     // Setup up to 0.11.1 left Macs without Homebrew without ffmpeg.
     let no_ffmpeg = || cfg!(target_os = "macos") && super::ffmpeg::path().is_none();
-    runtime_toml_path().is_file() && (required_runtime().is_some_and(|need| installed_runtime() < need) || no_ffmpeg())
+    runtime_toml_path().is_file()
+        && (required_runtime()
+            .is_some_and(|need| older_than(&runtime_toml_path().read_to_string().unwrap_or_default(), need))
+            || no_ffmpeg())
+}
+
+/// Runtimes set up before the version was recorded count as 1.
+fn older_than(runtime: &str, need: u32) -> bool {
+    let runtime = runtime.parse::<toml::Table>().unwrap_or_default();
+    let value = |table: &str, key: &str| runtime.get(table)?.get(key).cloned();
+    let installed = value("setup", "runtime_version").and_then(|v| v.as_integer()).map_or(1, |v| v.max(0) as u32);
+    let intel_training =
+        value("device", "backend").is_some_and(|b| b.as_str() == Some("xpu")) && value("python", "rvc").is_some();
+    // Version 11 changes only voice training on Intel GPUs.
+    installed < if need == 11 && !intel_training { 10 } else { need }
 }
 
 /// The parts whose own install card this screen shows: the banner leaves their lines to the card.
@@ -968,6 +972,22 @@ pub fn scenes() -> &'static [super::Scene] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_11_asks_for_setup_only_where_voice_training_uses_an_intel_gpu() {
+        let runtime = |python: &str, backend: &str, version: u32| {
+            format!(
+                "[python]\n{python} = \"python\"\n[device]\nbackend = \"{backend}\"\n[setup]\nruntime_version = {version}\n"
+            )
+        };
+        assert!(older_than(&runtime("rvc", "xpu", 10), 11));
+        assert!(!older_than(&runtime("rvc", "xpu", 11), 11));
+        assert!(!older_than(&runtime("engine", "xpu", 10), 11));
+        assert!(!older_than(&runtime("rvc", "cuda", 10), 11));
+        assert!(older_than(&runtime("rvc", "cuda", 9), 11));
+        assert!(older_than(&runtime("rvc", "cuda", 10), 12));
+        assert!(older_than("", 11));
+    }
 
     #[test]
     fn a_pasted_location_loses_its_quotes_and_a_relative_one_is_refused() {

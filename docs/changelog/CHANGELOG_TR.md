@@ -13,6 +13,10 @@
   `do 5 km` ve `Karel IV.` da öyle.
 * **Uygulama Çekçe:** her ekran, konuşma motorunun mesajları, sürüm notları ve README. Çekçe bir sistemde ilk açılışta
   bu dil seçilir; üst çubuktaki bayrakla bu dile geçilir.
+* **Ses eğitimi git olmadan da Intel GPU'yu kullanır:** kurulum, eğitimi Intel GPU'lar için yalnızca git olan bir
+  bilgisayarda hazırlayabiliyordu; diğerlerinde eğitim işlemcide çalışıyordu. Intel GPU'lu bir bilgisayarda kurulu
+  Mimvox, kurulumu yeniden çalıştırmanızı ister. GPU eğitimin bir adımını yapamadığında işlemci devam eder. Intel GPU'da
+  eğitim artık daha hızlı ve daha az bellek kullanıyor.
 
 ## 0.12.2
 

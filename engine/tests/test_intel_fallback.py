@@ -263,10 +263,11 @@ def test_once_on_the_processor_rvc_starts_there_without_a_probe(events, monkeypa
 @pytest.mark.parametrize(
     ("lines", "found"),
     [
-        (["Starting pitch extraction on xpu:0 using rmvpe...", "Training on an Intel GPU (XPU, FP32)."], None),
+        (["Starting pitch extraction on xpu:0 using rmvpe...", "Training on an Intel GPU (XPU)."], None),
         ([f"An error occurred extracting file a.wav on xpu:0: {DEVICE_LOST}"], 0),
         (["An error occurred extracting file a.wav on xpu:0: could not read the file"], None),
         (["Traceback (most recent call last):", DEVICE_LOST, "Error: Training worker process failed"], 1),
+        (["    loss_disc.backward()", "RuntimeError: could not create a primitive"], 1),
         (["torch.OutOfMemoryError: XPU out of memory. Tried to allocate 1.00 GiB"], None),
         (["UserWarning: oneDNN primitive creation failed for this layout, falling back to the reference one"], None),
         (["[W] SYCL kernel compile failed: falling back to a generic kernel"], None),
@@ -274,6 +275,17 @@ def test_once_on_the_processor_rvc_starts_there_without_a_probe(events, monkeypa
 )
 def test_applio_output_shows_when_the_intel_gpu_failed(lines, found):
     assert handlers._device_failure(lines) == (None if found is None else lines[found])
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "torch.OutOfMemoryError: XPU out of memory. Tried to allocate 1.00 GiB",
+        "RuntimeError: level_zero backend failed with error: 39 (UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY)",
+    ],
+)
+def test_a_full_intel_gpu_gets_a_smaller_batch_not_the_processor(line):
+    assert handlers._is_oom([line]) and handlers._device_failure([line]) is None
 
 
 def test_a_training_goes_on_from_its_last_checkpoint(tmp_path, monkeypatch):
