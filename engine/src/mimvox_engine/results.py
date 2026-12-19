@@ -12,11 +12,11 @@ import os
 import re
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
-from . import config, media, pathcheck, paths
+from . import config, licence, media, pathcheck, paths
 from .i18n import t
 from .registry import EngineError, method
 
@@ -52,6 +52,7 @@ def record(saved: dict[str, Any], fields: dict[str, Any]) -> None:
     out: dict[str, Any] = {
         "version": 1,
         "created": round(time.time(), 3),
+        "licence": licence.label(licence.number()) if fields.get("ai_generated") and licence.commercial() else None,
         **fields,
         "format": saved.get("format") or path.suffix.lstrip(".").lower(),
         "path": path,
@@ -81,6 +82,74 @@ def ai_generated(result_path: str | Path) -> bool:
     """Blocking. Whether the sidecar of ``result_path`` (or of the video with its name) says it is generated speech."""
     side = sidecar_path(result_path)
     return side.is_file() and bool((_read_sidecar(side) or {}).get("ai_generated"))
+
+
+def made_under(result_path: str | Path) -> tuple[int, ...]:
+    """Blocking. The licences its sidecar names: none for Personal, also for a sidecar without the field."""
+    side = sidecar_path(result_path)
+    return licence.numbers((_read_sidecar(side) or {}).get("licence")) if side.is_file() else ()
+
+
+def _ai_generated(sidecar: dict[str, Any]) -> bool:
+    """Also of a sidecar from before ``ai_generated``."""
+    return bool(sidecar.get("ai_generated", sidecar.get("mode") != "subtitles"))
+
+
+def book_in(folder: Path) -> tuple[set[str], bool] | None:
+    """Blocking, reads every book. The names of the files Mimvox made for the book in ``folder``, and whether it was
+    started under a licence."""
+    from . import book
+
+    if folder.parent.name != "books" or folder.parent.parent.name != "outputs":
+        return None
+    data = config.DataDir(folder.parents[2])
+    for d in book.books_dir(data).glob("*/"):
+        made = book._read_json(d / "book.json") or {}
+        if pathcheck.same(str(book._found(data, made.get("folder"), d.name)), folder):
+            names = {str(c.get("file")) for c in made.get("chapters") or []}
+            names.add(book.safe_name(str(made.get("title") or "")) or "Book")
+            return names, bool(licence.numbers(made.get("licence")))
+    return None
+
+
+BookIn = Callable[[Path], tuple[set[str], bool] | None]
+
+
+def made_personal(result_path: str | Path, book_in: BookIn = book_in) -> bool | None:
+    """Blocking. Its sidecar says Mimvox made its speech without a licence, or it is a result from before there were
+    tags and sidecars. None for a sidecar that cannot be read."""
+    side = sidecar_path(result_path)
+    if not side.is_file():
+        return before_sidecars(result_path, book_in)
+    found = _read_sidecar(side)
+    if found is None:
+        return None
+    if not _ai_generated(found):
+        return False
+    return not licence.numbers(found.get("licence"))
+
+
+def before_sidecars(path: str | Path, book_in: BookIn = book_in) -> bool:
+    """Blocking. Mimvox's Personal speech from before there were tags and sidecars."""
+    path = Path(path).resolve()
+    if sidecar_path(path).is_file():
+        return False
+    if _old_result(path):
+        return True
+    names, licensed = book_in(path.parent) or ((), False)
+    return _stem(path) in names and not licensed
+
+
+def _stem(path: Path) -> str:
+    return path.stem.removesuffix("_export")
+
+
+def _old_result(path: Path) -> bool:
+    """By its name, and only in the results folder of a data folder: cameras and recorders name files alike."""
+    stem, root = _stem(path), path.parent.parent
+    if path.parent.name != "outputs" or not all((root / name).is_dir() for name in ("voices", "tmp")):
+        return False
+    return bool(_LEGACY.match(stem)) and (stem.startswith("redub_") or path.suffix.lower().lstrip(".") in _AUDIO)
 
 
 def _read_sidecar(path: Path) -> dict[str, Any] | None:
@@ -156,6 +225,8 @@ def _entry(stem: str, g: _Group) -> dict[str, Any] | None:
             "duration_s": _num(side.get("duration_s")),
             "elapsed_s": _num(side.get("elapsed_s")),
             "format": side.get("format") or main[0].suffix.lstrip(".").lower(),
+            "licence": licence.read_label(side.get("licence")),
+            "ai_generated": _ai_generated(side),
             "_stat": main[1],
         }
         for k in _FIELDS:
@@ -180,6 +251,8 @@ def _entry(stem: str, g: _Group) -> dict[str, Any] | None:
         "duration_s": None,
         "elapsed_s": None,
         "format": main[0].suffix.lstrip(".").lower(),
+        "licence": None,
+        "ai_generated": before_sidecars(main[0]) or None,
         "_stat": main[1],
     }
 

@@ -14,7 +14,7 @@ from typing import Any
 import numpy as np
 import soundfile as sf
 
-from .. import aio, components, config, media, pathcheck, reflang, speech
+from .. import aio, components, config, media, pathcheck, reflang, speech, voices
 from ..i18n import t, tn
 from ..registry import Context, EngineError, failure, method
 from . import pace, quality, store
@@ -329,8 +329,11 @@ def write_target(
     """The caller holds the store lock."""
     clip, sr = store.cut_media(vdir, start_s, end_s)
     name = target_name(code)
-    write_wav(Path(vdir) / name, clip, sr)
+    media_meta = meta["media"] if isinstance(meta.get("media"), dict) else {}
+    origin = media_meta.get("designed_by")
+    write_wav(Path(vdir) / name, clip, sr, voices.copy_tag(origin))
     _drop_sidecar(vdir, name)
+    voices.set_origin(Path(vdir), name, origin, unread="designed_by" in media_meta)
     pool = meta["media"].get("pool") if isinstance(meta.get("media"), dict) else None
     entry = {
         "source": "media",
@@ -358,7 +361,6 @@ def file_at(media_meta: dict[str, Any], start_s: float, end_s: float) -> dict[st
 
 
 def _language(ctx: Context, vid: str, value: Any) -> str | None:
-    from .. import config, voices
     from .reference import _speech_language
 
     own = str(voices.read_meta(config.data_dir(ctx), vid).get("language") or "en").lower()
@@ -505,8 +507,6 @@ async def reference_from_media(ctx: Context, params: dict[str, Any]) -> dict[str
 
 @method("media.combine")
 async def combine(ctx: Context, params: dict[str, Any]) -> dict[str, Any]:
-    from .. import voices
-
     paths = _paths(params)
     music = _music_mode(params)
     detect = _wants_language(params)
@@ -518,6 +518,7 @@ async def combine(ctx: Context, params: dict[str, Any]) -> dict[str, Any]:
     out_dir = Path(ctx.data_dir) / "tmp" / "combined"
     pieces: list[np.ndarray] = []
     files: list[dict[str, Any]] = []
+    origins: list[str | None] = []
     skipped: list[dict[str, Any]] = []
     unused: list[str] = []
     gap = np.zeros(int(GAP_S * SR), dtype=np.int16)
@@ -536,6 +537,7 @@ async def combine(ctx: Context, params: dict[str, Any]) -> dict[str, Any]:
             if pieces:
                 pieces.append(gap)
                 pos += len(gap)
+            origins.append(await aio.run_io(voices.origin, data, path))
             y = res.pop("y")
             pieces.append(np.round(np.clip(y, -1.0, 1.0) * 32767.0).astype(np.int16))
             pos += len(y)
@@ -560,7 +562,7 @@ async def combine(ctx: Context, params: dict[str, Any]) -> dict[str, Any]:
     pieces.clear()
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / f"combined-{time.strftime('%Y%m%d-%H%M%S')}-{len(files)}files.wav"
-    await aio.run_io(_write_pool, out, [pool])
+    await aio.run_io(_write_pool, out, [pool], voices.copy_tag(voices.shared_origin(origins)))
     language, adopted = None, False
     if detect and not (vid and await aio.run_io(voices.has_recordings, data, vid)):
         language = await detect_language(ctx, pool, sep.gpu)
@@ -619,6 +621,7 @@ async def _job(
 ) -> None:
     from .. import tts
 
+    data_dir = config.data_dir(ctx)
     n = len(paths)
     t0 = time.time()
 
@@ -632,6 +635,7 @@ async def _job(
     files: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
     unused: list[str] = []
+    origins: list[str | None] = []
     cands: list[dict[str, Any]] = []
     rates: list[float] = []
     pos = 0
@@ -661,6 +665,7 @@ async def _job(
             if pieces:
                 pieces.append(gap)
                 pos += len(gap)
+            origins.append(await aio.run_io(voices.origin, data_dir, path))
             y = res.pop("y")
             off = pos / SR
             pieces.append(np.round(np.clip(y, -1.0, 1.0) * 32767.0).astype(np.int16))
@@ -703,7 +708,8 @@ async def _job(
             )
             return
         progress("combine", 88.0)
-        await aio.run_io(_write_pool, tmp, pieces)
+        designed_by = voices.shared_origin(origins)
+        await aio.run_io(_write_pool, tmp, pieces, voices.copy_tag(designed_by))
         pieces.clear()
         progress("analyse", 94.0)
         median = float(np.median(rates)) if rates else 0.0
@@ -723,6 +729,7 @@ async def _job(
             "unused": unused,
             "rate_median": round(median, 3),
             "cands": keep,
+            "designed_by": designed_by,
             "current": None,
             "music_removed": sep.count,
         }
@@ -747,7 +754,8 @@ async def _job(
     if ref is not None:
         tts.forget_reference()
         if code is None:
-            with contextlib.suppress(EngineError):
+            # The reference is in place: a cancel from here on only stops the warming.
+            with contextlib.suppress(EngineError, asyncio.CancelledError):
                 warming = bool((await tts.voices_warm(ctx, {"id": vid})).get("warming"))
     message = None
     if best is None:
@@ -779,8 +787,11 @@ async def _job(
     )
 
 
-def _write_pool(tmp: Path, pieces: list[np.ndarray]) -> None:
-    sf.write(tmp, np.concatenate(pieces) if len(pieces) > 1 else pieces[0], SR, subtype="PCM_16", format="WAV")
+def _write_pool(tmp: Path, pieces: list[np.ndarray], comment: str | None = None) -> None:
+    with sf.SoundFile(tmp, "w", SR, 1, "PCM_16", format="WAV") as out:
+        if comment:
+            out.comment = comment
+        out.write(np.concatenate(pieces) if len(pieces) > 1 else pieces[0])
 
 
 def _remove(path: Path) -> None:

@@ -7,8 +7,9 @@ use std::path::PathBuf;
 use rune::{Color, El, TextEdit, col, el, row, text};
 use serde_json::{Value, json};
 
-use super::components::{Button, Slider, TextArea, Tone, icon_el, icons, segmented_help};
+use super::components::{Button, Slider, TextArea, Tone, icon_el, icons, segmented_help, segmented_licensed};
 use super::lang;
+use super::licence::{self, Item};
 use super::playbar;
 use super::shell::{self, VoiceInfo};
 use super::theme::{Palette, motion, radius, ty};
@@ -127,6 +128,8 @@ struct Take {
     when: String,
     /// Whisper did not hear the text in it, even after the engine made it again.
     unclear: bool,
+    not_commercial: bool,
+    personal: bool,
 }
 
 pub struct DesignState {
@@ -252,9 +255,9 @@ pub(crate) fn designers(s: &AppState) -> Vec<&SpeechModel> {
     s.shell.speech_models.iter().filter(|m| m.design).collect()
 }
 
-/// The chosen model, else OmniVoice, else the first model that designs.
-fn model(s: &AppState) -> Option<&SpeechModel> {
-    let all = designers(s);
+/// The chosen model, else OmniVoice, else the first model that designs; of those the mode allows.
+pub(super) fn model(s: &AppState) -> Option<&SpeechModel> {
+    let all: Vec<_> = designers(s).into_iter().filter(|m| super::speak::usable(s, &m.id)).collect();
     all.iter()
         .find(|m| m.id == s.design.model)
         .or_else(|| all.iter().find(|m| m.id == "omnivoice"))
@@ -323,7 +326,7 @@ fn description(s: &AppState) -> String {
 
 /// HolosTTS can read Ukrainian; whether it does is the user's choice.
 fn holos_offered(s: &AppState) -> bool {
-    language(s) == "uk" && super::setuprun::has(s, "ukrainian")
+    language(s) == "uk" && super::setuprun::has(s, "ukrainian") && super::speak::usable(s, "holos")
 }
 
 fn exact_stress(s: &AppState) -> bool {
@@ -394,6 +397,10 @@ fn busy(s: &AppState) -> bool {
 /// A take is being made: Speak and Redub wait for it, as the engine would refuse them.
 pub fn generating(s: &AppState) -> bool {
     s.design.pending.is_some()
+}
+
+pub(super) fn saving(s: &AppState) -> bool {
+    s.design.saving.is_some() || s.design.deleting.is_some()
 }
 
 /// Another tab holds the engine's one generation slot.
@@ -478,6 +485,9 @@ fn select(s: &mut AppState, id: &str) {
         return;
     }
     let Some(t) = take(s, id) else { return };
+    if greyed(s, &t).is_some() {
+        return;
+    }
     let mut name = TextEdit::new(title(s, &t));
     name.focused = true;
     s.design.selected = Some(id.to_owned());
@@ -506,8 +516,17 @@ fn open_folder(s: &mut AppState, id: &str) {
     }
 }
 
+pub(super) fn personal_files(s: &AppState) -> impl Iterator<Item = &PathBuf> {
+    s.design.takes.iter().filter(|t| t.personal).flat_map(|t| [&t.path, &t.reference])
+}
+
+fn greyed(s: &AppState, t: &Take) -> Option<String> {
+    licence::personal_only(s, Item::Take { not_commercial: t.not_commercial })
+}
+
 fn can_save(s: &AppState) -> bool {
-    s.design.selected.is_some() && s.design.saving.is_none() && !s.design.name.text.trim().is_empty()
+    let clip = s.design.selected.as_deref().and_then(|id| take(s, id));
+    clip.is_some_and(|t| greyed(s, &t).is_none()) && s.design.saving.is_none() && !s.design.name.text.trim().is_empty()
 }
 
 fn save(s: &mut AppState) {
@@ -542,6 +561,8 @@ fn take_from(v: &Value) -> Option<Take> {
         exact_stress: v.get("exact_stress").and_then(Value::as_bool).unwrap_or(false),
         when: str_of("when"),
         unclear: v.get("clear").and_then(Value::as_bool) == Some(false),
+        not_commercial: v.get("not_commercial").and_then(Value::as_bool).unwrap_or(false),
+        personal: v.get("licence").and_then(Value::as_str).is_none(),
     })
 }
 
@@ -553,7 +574,7 @@ pub fn on_engine(s: &mut AppState, msg: &EngineMsg) {
             list_takes(s);
         }
         EngineMsg::Exited { .. } => {
-            s.design.listing = None;
+            (s.design.listing, s.design.deleting) = (None, None);
             s.design.voxcpm_loaded = false;
             if busy(s) {
                 s.design.pending = None;
@@ -655,20 +676,32 @@ fn model_help(id: &str) -> String {
 }
 
 fn model_control(s: &AppState, p: &Palette) -> El {
-    let all = designers(s);
+    let (usable, greyed): (Vec<_>, Vec<_>) = designers(s).into_iter().partition(|m| super::speak::usable(s, &m.id));
+    let personal: Vec<bool> = usable.iter().map(|_| false).chain(greyed.iter().map(|_| true)).collect();
+    let all = [usable, greyed].concat();
     let chosen = model(s).map(|m| m.id.clone()).unwrap_or_default();
     let names: Vec<&str> = all.iter().map(|m| m.name.as_str()).collect();
-    let helps: Vec<String> = all.iter().map(|m| model_help(&m.id)).collect();
+    let helps: Vec<String> = all
+        .iter()
+        .map(|m| licence::personal_only(s, Item::Model(&m.id)).unwrap_or_else(|| model_help(&m.id)))
+        .collect();
     let helps: Vec<&str> = helps.iter().map(String::as_str).collect();
     let ids: Vec<String> = all.iter().map(|m| m.id.clone()).collect();
     let at = ids.iter().position(|i| *i == chosen).unwrap_or(0);
-    segmented_help(*p, "design-model", &names, &helps, at, move |s: &mut AppState, i| {
+    segmented_licensed(*p, "design-model", &names, &helps, &personal, at, move |s: &mut AppState, i| {
         if !busy(s)
             && let Some(id) = ids.get(i)
         {
             pick_model(s, id);
         }
     })
+}
+
+/// The greyed designers' reason as text: a tooltip needs a mouse.
+fn greyed_reason(s: &AppState, p: &Palette) -> Option<El> {
+    let greyed = designers(s).into_iter().find(|m| !super::speak::usable(s, &m.id))?;
+    let why = licence::personal_only(s, Item::Model(&greyed.id))?;
+    Some(caption(p, format!("{}: {why}", greyed.name)))
 }
 
 fn reading_row(s: &AppState, p: &Palette) -> El {
@@ -817,7 +850,8 @@ fn form(s: &AppState, p: &Palette) -> El {
         .min_w(0.0)
         .gap(8.0)
         .child(top)
-        .children(top_help.map(|h| caption(p, h)));
+        .children(top_help.map(|h| caption(p, h)))
+        .children(greyed_reason(s, p));
     let mut sections: Vec<(&str, El)> = vec![("model", top)];
     if holos_offered(s) {
         sections.push(("reading", reading_row(s, p)));
@@ -899,26 +933,41 @@ fn take_row(s: &AppState, p: &Palette, clip: &Take) -> El {
         meta.push(t("design.take_unclear"));
     }
     let meta = meta.join(" · ");
-    let chosen = s.design.selected.as_deref() == Some(clip.id.as_str());
+    let why = greyed(s, clip);
+    let no_export = why.clone().or_else(|| licence::personal_only(s, Item::TakeFile { personal: clip.personal }));
+    let chosen = s.design.selected.as_deref() == Some(clip.id.as_str()) && why.is_none();
     let pick_id = id.clone();
     let mut r = row().key(format!("design-take-{id}")).w_full().gap(12.0).center_y().child(play).child(
         col()
             .grow(1.0)
             .min_w(0.0)
             .gap(2.0)
-            .child(text(title(s, clip)).key("design-take-name").font(ty::LABEL).color(p.text).truncate())
-            .child(text(meta).font(ty::CAPTION).color(p.text_dim).wrap()),
+            .child(
+                text(title(s, clip))
+                    .key("design-take-name")
+                    .font(ty::LABEL)
+                    .color(p.text)
+                    .opacity(if why.is_some() { licence::GREYED } else { 1.0 })
+                    .truncate(),
+            )
+            .child(text(meta).font(ty::CAPTION).color(p.text_dim).wrap())
+            .children(
+                no_export
+                    .clone()
+                    .map(|why| row().pt(2.0).child(licence::personal_note(*p, format!("design-personal-{id}"), why))),
+            ),
     );
     if !chosen {
-        r = r.child(
-            Button::new(t("design.keep"))
-                .secondary()
-                .small()
-                .key(format!("design-keep-{id}"))
-                .disabled(s.design.saving.is_some())
-                .on_press(move |s: &mut AppState| select(s, &pick_id))
-                .build(*p),
-        );
+        let mut keep = Button::new(t("design.keep"))
+            .secondary()
+            .small()
+            .key(format!("design-keep-{id}"))
+            .disabled(s.design.saving.is_some() || why.is_some())
+            .on_press(move |s: &mut AppState| select(s, &pick_id));
+        if let Some(why) = &why {
+            keep = keep.help(why.clone());
+        }
+        r = r.child(keep.build(*p));
     }
     let folder_id = id.clone();
     let menu = super::formats::Menu {
@@ -930,7 +979,7 @@ fn take_row(s: &AppState, p: &Palette, clip: &Take) -> El {
         sidecar: FullPath::full(&clip.path).ok().and_then(|p| p.parent()).map(|d| d.join("take.json").to_path_buf()),
         lines: None,
     };
-    r = r.child(super::formats::export_button(*p, menu, false)).child(super::components::icon_button(
+    r = r.child(super::formats::export_button(*p, menu, false, no_export)).child(super::components::icon_button(
         *p,
         &format!("design-folder-{id}"),
         &icons::FOLDER,
@@ -1053,11 +1102,15 @@ fn takes(s: &AppState, p: &Palette) -> El {
 pub fn view(s: &AppState, cx: &mut rune::Cx<AppState>) -> El {
     let p = super::theme::palette(s, cx);
     let mut body = col().w_full().gap(18.0).child(kit::header(&p, &t("design.title"), &t("design.subtitle")));
+    if model(s).is_none() && !designers(s).is_empty() {
+        body = body.child(col().gap(8.0).child(row().child(model_control(s, &p))).children(greyed_reason(s, &p)));
+        return kit::page(body.child(super::setuprun::install_card(s, p, "voxcpm", &t("design.needed_for"))));
+    }
     if designers(s).is_empty() {
         let none_installed =
             s.shell.components.is_some() && !["omnivoice", "voxcpm"].iter().any(|c| super::setuprun::has(s, c));
         if shell::engine_ready(s) || none_installed {
-            for id in ["omnivoice", "voxcpm"] {
+            for id in ["omnivoice", "voxcpm"].into_iter().filter(|id| super::speak::usable(s, id)) {
                 body = body.child(super::setuprun::install_card(s, p, id, &t("design.needed_for")));
             }
         } else {
@@ -1123,6 +1176,8 @@ fn demo_take(n: usize, model: &str, language: &str, description: &str, stress: b
         exact_stress: stress,
         when: format!("2026-11-29 00:1{n}:0{n}"),
         unclear: false,
+        not_commercial: model == "omnivoice",
+        personal: true,
     }
 }
 
@@ -1133,7 +1188,7 @@ fn scene_base(s: &mut AppState) {
     models(s, &["omnivoice", "voxcpm", "chatterbox", "zonos", "dots"]);
 }
 
-fn scene_omnivoice(s: &mut AppState) {
+pub(super) fn scene_omnivoice(s: &mut AppState) {
     scene_base(s);
     s.design.picks = [2, 4, 2, 2, 0];
 }
@@ -1155,7 +1210,7 @@ fn scene_generating(s: &mut AppState) {
     s.design.pending = Some(1);
 }
 
-fn scene_takes(s: &mut AppState) {
+pub(super) fn scene_takes(s: &mut AppState) {
     scene_ukrainian(s);
     s.design.takes = vec![
         demo_take(4, "omnivoice", "uk", "male, elderly, low pitch", true),
@@ -1163,6 +1218,12 @@ fn scene_takes(s: &mut AppState) {
         demo_take(2, "voxcpm", "en", "A deep, calm male voice, like a documentary narrator", false),
         demo_take(1, "omnivoice", "en", "", false),
     ];
+}
+
+pub(super) fn scene_takes_of_both_modes(s: &mut AppState) {
+    scene_takes(s);
+    let made = demo_take(5, "voxcpm", "en", "A bright young woman, quick and cheerful", false);
+    s.design.takes.insert(0, Take { personal: false, ..made });
 }
 
 fn scene_keep(s: &mut AppState) {
@@ -1213,6 +1274,34 @@ pub fn scenes() -> &'static [super::Scene] {
         ("design-not-installed", scene_not_installed),
     ]
 }
+
+#[cfg(test)]
+pub(super) const ASKED: &[shell::Asked] = &[
+    shell::Asked {
+        what: "a take",
+        ask: |s| s.design.pending = Some(7),
+        asks: |s| s.design.pending.is_some(),
+        waits: Some("modules.busy_speech"),
+    },
+    shell::Asked {
+        what: "a take saved as a voice",
+        ask: |s| s.design.saving = Some(7),
+        asks: |s| s.design.saving.is_some(),
+        waits: Some("modules.busy_saving"),
+    },
+    shell::Asked {
+        what: "a take deleted",
+        ask: |s| s.design.deleting = Some(7),
+        asks: |s| s.design.deleting.is_some(),
+        waits: Some("modules.busy_saving"),
+    },
+    shell::Asked {
+        what: "the takes",
+        ask: |s| s.design.listing = Some(7),
+        asks: |s| s.design.listing.is_some(),
+        waits: None,
+    },
+];
 
 #[cfg(test)]
 mod tests {
@@ -1342,6 +1431,12 @@ mod tests {
         assert_eq!(t.path, Path::new("/d/design/a/speech.wav"));
         assert_eq!(t.reference, Path::new("/d/design/a/voice.wav"));
         assert!(t.exact_stress && t.language == "uk");
+        assert!(t.personal, "an older take does not say its licence");
+        for (licence, personal) in [(json!(null), true), (json!("MVX-0427193"), false)] {
+            let mut v = v.clone();
+            v["licence"] = licence;
+            assert_eq!(take_from(&v).unwrap().personal, personal);
+        }
         assert_eq!(summary(&t), "Male");
         let mut s = state(&["omnivoice"]);
         s.design.takes = vec![

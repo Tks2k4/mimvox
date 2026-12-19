@@ -73,6 +73,7 @@ def export_voice(data: config.DataDir, voice_id: str, dest: Any) -> dict[str, An
             raise EngineError("bad_request", "'dest' must be an absolute file path")
         dest = config.output_file(dest, "dest")
     meta = {k: v for k, v in voices.read_meta(data, voice_id).items() if k not in _VOLATILE}
+    voices.exported_origin(data, voice_id, meta)
     voice_json = _canonical(meta)
     vdir = data.voice(voice_id)
     names = _voice_files(vdir, voice_json)

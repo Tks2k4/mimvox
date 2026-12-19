@@ -1,3 +1,7 @@
+mod engine;
+mod licence;
+mod voices;
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -9,7 +13,8 @@ use clap::{Parser, Subcommand};
 use mimvox_api::token::{self, TokenSource};
 use mimvox_api::{ApiConfig, EngineExit, Hub};
 use mimvox_engine_client::path::FullPath;
-use mimvox_engine_client::{EngineClient, EngineConfig, SpawnOptions};
+use mimvox_engine_client::{EngineClient, EngineConfig};
+use mimvox_licence::Mode;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio_util::sync::CancellationToken;
 
@@ -42,6 +47,11 @@ enum Command {
     Token {
         #[command(subcommand)]
         action: TokenAction,
+    },
+    /// The licence for commercial use on this computer.
+    Licence {
+        #[command(subcommand)]
+        action: licence::Action,
     },
 }
 
@@ -82,13 +92,15 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         None => mimvox_engine_client::default_data_dir()?
             .ok_or_else(|| anyhow!("cannot determine the data directory; pass --data-dir or set MIMVOX_DATA"))?,
     };
-    match cli.command {
+    let named = cli.data_dir.is_some() || mimvox_engine_client::env_path("MIMVOX_DATA").is_some();
+    match &cli.command {
         Some(Command::Token { action: TokenAction::Show }) => return show_token(&data_dir),
         Some(Command::Token { action: TokenAction::New }) => return new_token(&data_dir),
+        Some(Command::Licence { action }) => return licence::run(action, &data_dir, named),
         None if cli.show_token => return show_token(&data_dir),
         None => {}
     }
-    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(serve(cli, data_dir))
+    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(serve(cli, data_dir, named))
 }
 
 fn show_token(data_dir: &FullPath) -> anyhow::Result<()> {
@@ -128,24 +140,27 @@ fn api_token(cli: &Cli, data_dir: &FullPath) -> anyhow::Result<Option<String>> {
     Ok(token)
 }
 
-fn spawn_engine(cfg: &EngineConfig, hub: &Hub) -> anyhow::Result<EngineClient> {
-    EngineClient::spawn_with(cfg, hub.sink(), SpawnOptions { own_process_group: true })
-}
-
-async fn serve(cli: Cli, data_dir: FullPath) -> anyhow::Result<()> {
+async fn serve(cli: Cli, data_dir: FullPath, named: bool) -> anyhow::Result<()> {
     let token = api_token(&cli, &data_dir)?;
     let cfg = EngineConfig::discover_in(Some(data_dir.clone()))?;
     let listener =
         tokio::net::TcpListener::bind(cli.bind).await.with_context(|| format!("cannot listen on {}", cli.bind))?;
     let addr = listener.local_addr()?;
 
+    let start = tokio::task::spawn_blocking({
+        let data_dir = data_dir.clone();
+        move || licence::at_start(&data_dir, named)
+    })
+    .await??;
     let (hub, exits) = Hub::new();
-    hub.attach(spawn_engine(&cfg, &hub)?);
+    let mode = start.mode;
+    let starting = engine::start(&cfg, &hub, mode)?;
+    start.check_in();
     tokio::task::spawn_blocking({
         let data_dir = data_dir.clone();
         move || mimvox_api::prune_uploads(&data_dir)
     });
-    tokio::spawn(log_engine(hub.clone()));
+    tokio::spawn(log_engine(hub.clone(), data_dir.clone()));
 
     let stop = CancellationToken::new();
     let api =
@@ -153,7 +168,7 @@ async fn serve(cli: Cli, data_dir: FullPath) -> anyhow::Result<()> {
     let app = mimvox_api::router(hub.clone(), api, stop.clone());
     let mut server =
         tokio::spawn(axum::serve(listener, app).with_graceful_shutdown(stop.clone().cancelled_owned()).into_future());
-    let mut supervisor = tokio::spawn(supervise(hub.clone(), cfg, exits, stop.clone()));
+    let mut supervisor = tokio::spawn(supervise(hub.clone(), cfg, mode, starting, exits, stop.clone()));
     eprintln!("mimvox-server: listening on http://{addr} (data folder {})", data_dir.display());
 
     let outcome = tokio::select! {
@@ -182,12 +197,16 @@ fn stop_engine(engine: Arc<EngineClient>) {
 async fn supervise(
     hub: Hub,
     cfg: EngineConfig,
+    mode: Mode,
+    mut starting: engine::Starting,
     mut exits: UnboundedReceiver<EngineExit>,
     stop: CancellationToken,
 ) -> anyhow::Result<()> {
     let mut started = Instant::now();
     let mut quick_exits = 0u32;
-    while let Some(exit) = exits.recv().await {
+    loop {
+        let said_hello = starting.confirm(&hub, mode).await?;
+        let Some(exit) = exits.recv().await else { return Ok(()) };
         // Gives a signal that also reached the engine time to arrive first.
         tokio::select! {
             _ = stop.cancelled() => return Ok(()),
@@ -198,29 +217,34 @@ async fn supervise(
             let tail: Vec<&str> = exit.stderr_tail.lines().rev().take(20).collect();
             let tail: Vec<&str> = tail.into_iter().rev().collect();
             eprintln!("mimvox-server: the engine exited (code {:?}); its last lines:\n{}", exit.code, tail.join("\n"));
-        } else {
+        }
+        if !said_hello && mode != Mode::Personal {
+            return Err(anyhow!("the engine does not start in Commercial mode (see {})", cfg.log_path().display()));
+        }
+        if !crashed {
             eprintln!("mimvox-server: the engine shut down; starting it again");
         }
         quick_exits = if crashed && started.elapsed() < QUICK_EXIT { quick_exits + 1 } else { 0 };
         if quick_exits >= MAX_QUICK_EXITS {
             return Err(anyhow!("the engine keeps exiting right after it starts (see {})", cfg.log_path().display()));
         }
-        let engine = tokio::task::spawn_blocking({
+        starting = tokio::task::spawn_blocking({
             let (cfg, hub) = (cfg.clone(), hub.clone());
-            move || spawn_engine(&cfg, &hub)
+            move || engine::start(&cfg, &hub, mode)
         })
         .await??;
-        hub.attach(engine);
         started = Instant::now();
     }
-    Ok(())
 }
 
-async fn log_engine(hub: Hub) {
+async fn log_engine(hub: Hub, data_dir: FullPath) {
     let mut events = hub.subscribe();
     loop {
         match events.recv().await {
             Ok(ev) if ev.event == "ready" => {
+                if let Some(warning) = voices::missing_in_hello(&ev.data, &data_dir) {
+                    eprintln!("mimvox-server: {warning}");
+                }
                 let version = ev.data["version"].as_str().unwrap_or("?");
                 let device = ev.data["device"]["name"].as_str().unwrap_or("?");
                 eprintln!("mimvox-server: engine {version} ready on {device}");

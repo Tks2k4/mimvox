@@ -165,6 +165,10 @@ pub fn is_training(s: &AppState) -> bool {
     matches!(s.train.phase, Phase::Starting | Phase::Running)
 }
 
+pub(super) fn saving(s: &AppState) -> bool {
+    s.train.pending.values().any(|tag| !matches!(tag, Tag::Summary(_)))
+}
+
 /// Of the active voice, else of any voice.
 pub fn paused_run(s: &AppState) -> Option<&PausedTraining> {
     voices::active_voice_info(s)
@@ -305,6 +309,9 @@ fn level_ok(level: &str) -> bool {
 }
 
 fn start(s: &mut AppState) {
+    if super::licence::asks_origin_of_active(s) {
+        return;
+    }
     let Some(id) = voices::active_voice(s).map(str::to_string) else { return };
     let epochs = if s.train.manual { json!(s.train.epochs) } else { Value::Null };
     let tr = &mut s.train;
@@ -329,6 +336,9 @@ fn start(s: &mut AppState) {
 }
 
 fn resume(s: &mut AppState) {
+    if super::licence::asks_origin_of_active(s) {
+        return;
+    }
     let Some(id) = voices::active_voice(s).map(str::to_string) else { return };
     let Some(pz) = paused_run(s).cloned() else { return };
     let tr = &mut s.train;
@@ -459,11 +469,11 @@ pub fn on_engine(s: &mut AppState, msg: &EngineMsg) {
                 (Tag::Cancel, Err(e)) => s.train.note = Some(errors::say_or(e, &t("train.cancel_failed")).into()),
             }
         }
-        EngineMsg::Event(ev) if ev.event.starts_with("train.") => {
+        EngineMsg::Event(ev) if ev.event.starts_with("train.") || ev.event == "job.error" => {
             let tr = &mut s.train;
             let mine = match (&ev.job, &tr.job) {
                 (Some(a), Some(b)) => a == b,
-                _ => matches!(tr.phase, Phase::Starting | Phase::Running),
+                _ => ev.event != "job.error" && matches!(tr.phase, Phase::Starting | Phase::Running),
             };
             if !mine {
                 return;
@@ -526,7 +536,7 @@ pub fn on_engine(s: &mut AppState, msg: &EngineMsg) {
                     }
                     shell::refresh_voices(s);
                 }
-                "train.error" => {
+                "train.error" | "job.error" => {
                     let code = ev.data.get("code").and_then(Value::as_str).unwrap_or("");
                     let message = errors::say_event(&ev.data, &t("train.error_stopped"));
                     tr.close = CloseDialog::Hidden;
@@ -609,6 +619,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         Phase::Idle => {
             if name.is_none() {
                 body = body.child(no_voice(&p));
+            } else if super::speak::active_is_greyed(s) {
+                body = body.child(kit::notice(&p, Tone::Warning, &t("licence.choose_voice")));
             } else if let Some(pz) = voices::active_voice_info(s).and_then(|v| v.paused.clone()) {
                 body = body.child(paused_view(s, &p, &pz, name_or));
             } else {
@@ -717,15 +729,10 @@ fn setup_view(s: &AppState, p: &Palette) -> El {
 
     let epochs = if tr.manual { tr.epochs } else { sum.map_or(tr.epochs, |x| x.recommended_epochs.max(1)) };
     let backend = crate::ui::onboarding::training_backend(s);
-    let (est, est_s) = match tr.epoch_s {
-        Some(e) => (tf("speed.about_here", &[("time", &fmt_dur(epochs as f32 * e))]), Some(epochs as f32 * e)),
-        None => (
-            estimate(backend, epochs),
-            (!matches!(backend, Some("mps" | "cpu"))).then_some(epochs as f32 * SECONDS_PER_EPOCH_CUDA),
-        ),
+    let est = match tr.epoch_s {
+        Some(e) => tf("speed.about_here", &[("time", &fmt_dur(epochs as f32 * e))]),
+        None => estimate(backend, epochs),
     };
-    let slow = est_s.map_or(matches!(backend, Some("mps" | "cpu")), |secs| secs > super::waitlist::LONG_JOB_S);
-    let tease = slow.then(|| super::waitlist::teaser(s, *p, "train", t("waitlist.offer"))).flatten();
     let book = s.book.running() || super::book::finding_speakers(s);
     out.child(
         col()
@@ -736,8 +743,7 @@ fn setup_view(s: &AppState, p: &Palette) -> El {
             .child(kit::big_button(p, &t("train.start"), can_train && !book, start))
             .children(book.then(|| text(t("train.book_holds_gpu")).font(ty::CAPTION).color(p.warn)))
             .child(text(est).font(ty::CAPTION).color(p.text_dim))
-            .child(text(t("train.keep_using")).font(ty::CAPTION).color(p.text_faint))
-            .children(tease),
+            .child(text(t("train.keep_using")).font(ty::CAPTION).color(p.text_faint)),
     )
 }
 
@@ -1323,6 +1329,28 @@ pub fn scenes() -> &'static [super::Scene] {
         ("train-error", scene_error),
     ]
 }
+
+#[cfg(test)]
+pub(super) const ASKED: &[shell::Asked] = &[
+    shell::Asked {
+        what: "a training",
+        ask: |s| s.train.phase = Phase::Running,
+        asks: |s| is_training(s),
+        waits: Some("modules.busy_training"),
+    },
+    shell::Asked {
+        what: "the recordings",
+        ask: |s| drop(s.train.pending.insert(7, Tag::Summary("a".into()))),
+        asks: |s| !s.train.pending.is_empty(),
+        waits: None,
+    },
+    shell::Asked {
+        what: "a paused training deleted",
+        ask: |s| drop(s.train.pending.insert(7, Tag::Discard)),
+        asks: |s| !s.train.pending.is_empty(),
+        waits: Some("modules.busy_saving"),
+    },
+];
 
 #[cfg(test)]
 mod tests {

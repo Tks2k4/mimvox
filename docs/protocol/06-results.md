@@ -20,7 +20,10 @@
 - **Sidecar.** Next to every saved result the engine writes `<same stem>.result.json` (atomically: a temporary file,
   then a rename; a failure is logged and the result kept), so the result comes back after a restart (`outputs.list`):
   `{"version":1,"created":<unix s>,"kind":"speak|redub","voice_id","voice_name","language","accent","duration_s",
-  "elapsed_s","format","path","video_path","ai_generated"}` (`ai_generated` is `false` for a subtitles result only)
+  "elapsed_s","format","path","video_path","ai_generated","licence"}` (`ai_generated` is `false` for a subtitles result of sound that is not generated speech;
+  `licence` is the licence the result was made under, `"MVX-0427193"`, or `null` in Personal mode and for a
+  sidecar written before the field existed. A subtitles result of the user's own sound is `ai_generated:false`; one
+  of generated speech takes `ai_generated:true` and the `licence` of its source)
   plus, for Speak, `"text"` (the whole text), and for Redub `"mode"`
   (`dub` | `convert` | `respeak` | `subtitles`; a `redub.render` with `"result_mode":"dub"` records `dub`),
   `"source_name"` (the source file's name), `"to"` (the language spoken: a dub's target, a respeak's text language)
@@ -41,20 +44,64 @@
 
 ## Watermark and AI-generated tag
 
-Generated speech always carries Resemble AI's inaudible Perth watermark and the metadata comment
+Generated speech always carries a mark in the sound, very small changes in loudness, and the metadata comment
 `AI-generated with Mimvox`; no setting or parameter turns them off.
+- **What the mark is.** Narrow bands of the sound (300 Hz to about 7 kHz) get up to 0.5 dB louder or quieter in a pattern
+  that repeats about every 2 seconds and carries a number: the licence number, or 0 for "Mimvox, no licence". It only
+  scales what is there, so pauses stay silent.
 - **Watermark.** The engine marks each segment's final speech, after RVC or the zero-shot converter, before it is
   joined, mixed or saved: every `tts.generate` segment (so every `tts.chunk` and result, the API's and MCP's too), every
   book segment, every `redub.dub` / `redub.render` respeak clip and converted chunk (not the quiet chunks a convert
   copies from the source, not the source's background or kept sound), and both files of a `voices.design` take. The
-  pauses a book or a dub inserts are not marked. Chatterbox marks its own speech; the engine marks it again only after a
-  converter. Not marked: recordings, imports, references, previews, warm-ups, music-removal stems, subtitles results.
-  Marking runs in its own worker (the engine's interpreter, on the processor; it ends after 10 idle minutes). Without
-  the package (a runtime not set up again), generation fails with `not_ready` and a sentence asking to run setup again.
-- **Tag.** The comment is written into the results (`tts.chunk` files, saved Speak and Redub results and their playback
-  WAVs, book chapters and the M4B, design takes) and into the videos `redub.dub` / `redub.render` mux. `audio.export`
-  and `video.export` keep it when their source is generated speech: a result whose sidecar says `"ai_generated":true`,
-  or a file that carries the comment.
+  pauses a book or a dub inserts are not marked. The mark comes after every change of speed, which can make
+  it unreadable. Chatterbox's speech carries Resemble AI's Perth watermark as well, from the model itself; a converter's
+  output does not. Clips under 0.1 s are only tagged. Not marked: recordings, imports, references, previews, warm-ups,
+  music-removal stems, subtitles results.
+  Marking runs in the engine, on the processor. Speech that cannot be marked is not kept: the generation fails with
+  `internal`; a full disk or a file the system refuses to write gives its own error instead, with the app's sentence for
+  it.
+- **Tag.** The comment is `AI-generated with Mimvox` in Personal mode and `AI-generated with Mimvox, licence
+  MVX-0427193` under a licence. It is written into the results (`tts.chunk` files, saved Speak and Redub results and
+  their playback WAVs, book chapters and the M4B, design takes) and into the videos `redub.dub` / `redub.render` mux.
+  `audio.export` and `video.export` keep it when their source is generated speech: a file that carries the comment,
+  or a result whose sidecar says `"ai_generated":true`. A file keeps the licence it was made under, whatever mode the
+  engine is in when it is exported, converted or muxed: the file's own comment wins, the sidecar's `licence` counts
+  when the file has none. Sound joined from several files (`video.export` with parts, the book's M4B) names the licences
+  of its generated parts: `AI-generated with Mimvox, licences MVX-0000011, MVX-0427193` for more than one, and
+  `licence` in the sidecar is then `"MVX-0000011, MVX-0427193"`. Such work is licensed. It is tagged as Personal only when
+  a generated part was made without a licence. Mimvox 0.12 and older reads a tag with several licences as Personal.
+  The tag is always rebuilt from the licence numbers, never copied as text. A book chapter takes the licences its
+  segments were made under, and the M4B those of its chapters. `redub.render` with `mode:"subtitles"` keeps the tag and
+  licence of a generated source, in the audio, the playback WAV and the video.
+
+## `watermark.read` (whose licence made a file)
+Listens for the mark in any audio or video, in both modes. One file at a time, beside speaking; `watermark.cancel` stops
+it at once. What an answer means:
+
+| `found` | `readable` | `licence` | `marks` | Meaning |
+| --- | --- | --- | --- | --- |
+| `true` | `true` | `"MVX-0427193"` | that licence only | the mark at `marks` names this licence, which is evidence, not proof; other parts may be unread or made by others |
+| `true` | `true` | `null` | `null` only | the mark names no licence |
+| `true` | `true` | `null` | different ones | a join: each part of `marks` is its own answer, none speaks for the file |
+| `true` | `false` | `null` | empty | only the file's tag says Mimvox |
+| `false` | `false` | `null` | empty | no sign of Mimvox, which does not prove that it was not used |
+
+- **`tag`** is the licence the file's comment names, or several: `"MVX-0000011, MVX-0427193"`. Anybody can write or
+  remove a comment, so `found` through the tag alone (`readable` false) proves nothing: it never fills `licence`.
+- The file is opened inside the job, so one that cannot be read ends it with `watermark.error`. `seconds` is what was
+  decoded: a file's header may give a wrong length or none. With none, `progress` is an estimate.
+- The file is read in stretches of about two minutes, so a book of 20 hours needs no more memory than a short file. The
+  mark is judged over 17, 29 and 58 seconds. Of marked parts inside 10 minutes of other speech, 14 in 20 were found at
+  20 seconds and 56 of 60 at 40. `start` and `end` are mostly right to 6 seconds (the furthest measured was 12), and
+  pauses of up to a minute without a mark do not split a part.
+- A number is given only when it fits the sound far better than chance and than any other number, and fits all of the
+  window alike: speech of several licences can fit a number that is none of theirs. Speech without a mark gets none, nor
+  does music whose beat repeats with the mark.
+- A number is evidence, not proof. Several marks laid over each other, or cuts between several licences that all
+  fall on the mark's own grid, can still give a number that is none of theirs.
+- Only when nothing is found at the file's own speed, a minute at its start, its middle and its end is tried at 0.9 to
+  1.1 of it, with and without a change of pitch. A sped-up part elsewhere in a long file is missed, and so is one in a
+  file where another mark was read.
 
 ## `outputs.list` (the saved results, after a restart too)
 - `books/` and other folders in `<data>/outputs` are skipped.
@@ -68,6 +115,10 @@ Generated speech always carries Resemble AI's inaudible Perth watermark and the 
   entry gets `name`, `created` (the file's mtime), `duration_s` (read from the file:
   libsndfile, else ffprobe; cached for the session by path, mtime and size) and `format`; `elapsed_s` and the sidecar
   fields are `null` / absent. A sidecar whose files are gone is skipped.
+- `licence` and `ai_generated` come from the sidecar; no file is opened for them. A row with `ai_generated` true and no
+  `licence` is a Personal result, which [Commercial mode](01-messages.md#commercial-mode) does not export; with `false`
+  (subtitles on the user's own sound) it does. Without a sidecar `licence` is `null`; `ai_generated` is `true` for a
+  result known by its name, else `null`. The export reads the file's own tag first, so a tag can still decide otherwise.
 - For a `null` `path_play` ask `outputs.play`.
 - **App side:** once the engine is ready Speak and Redub each ask for their kind (`limit` 50) and fill their Results
   panels; results finished this session go on top. "Show older" at the bottom (shown while `more`) asks with

@@ -4,6 +4,27 @@
 
 * **Indicación del acento para el ruso:** con el ruso elegido en **Estilo** > **Idioma**, Hablar y Libro indican cómo
   marcar el acento de una palabra: un + antes de la vocal tónica, como en м+ука.
+* **Una marca propia de Mimvox en el sonido:** la voz generada lleva ahora cambios muy pequeños de volumen en lugar de
+  la marca de agua Perth de Resemble AI, para que Mimvox pueda reconocer su propia voz. La voz de Chatterbox sigue
+  llevando además Perth.
+* **Comprobar un archivo:** **Ajustes** > **Comprobar un archivo** busca esa marca en el sonido de un archivo de audio o
+  vídeo y dice dónde se oyó. Funciona sin internet. Los archivos hechos con la versión 0.12.3 o anterior no tienen una
+  marca que se pueda leer.
+* **Una licencia para uso comercial:** el nuevo selector **Personal** / **Comercial**, arriba en la ventana, te permite
+  vender lo que haces con una licencia que se compra una sola vez: [licencia
+  comercial](https://hevlich.com/mimvox/commercial). El modo comercial atenúa OmniVoice, las voces diseñadas con él y la
+  acentuación ucraniana exacta, y pone tu número de licencia en la voz que creas en ese modo. El modo personal sigue
+  siendo gratuito. El modo comercial necesita un modelo de voz que permita el uso comercial, por ejemplo ZONOS3-Mini
+  (2,7 GB): instala uno antes si solo tienes OmniVoice.
+* **La licencia comercial con `mimvox-server`:** `mimvox-server licence` carga una licencia, elige el modo y muestra el
+  estado. Si está elegido el modo comercial, el servidor no arranca sin una licencia válida.
+* **Una pequeña tarjeta sobre la licencia:** sin licencia, la aplicación la muestra en la esquina como máximo una vez al
+  día, de 5 a 10 minutos después del inicio y nunca mientras trabaja. **No volver a mostrar** la quita para siempre.
+
+### Cambios importantes
+
+* **Versiones anteriores:** la ventana de actualizaciones ya no ofrece versiones anteriores a esta. No conocen ni los
+  modos Personal y Comercial ni la licencia. Siguen en la [página de versiones](https://github.com/tarpetos/mimvox/releases).
 
 ## 0.12.3
 

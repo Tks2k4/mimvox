@@ -4,6 +4,26 @@
 
 * **Rusça için vurgu ipucu:** **Stil** > **Dil** altında Rusça seçildiğinde Konuşma ve Kitap, bir kelimenin vurgusunun
   nasıl işaretleneceğini gösterir: vurgulu ünlüden önce +, örneğin м+ука.
+* **Seste Mimvox'un kendi işareti:** üretilen konuşma artık Resemble AI'ın Perth filigranı yerine çok küçük ses düzeyi
+  değişiklikleri taşır; böylece Mimvox kendi konuşmasını tanıyabilir. Chatterbox'ın konuşması Perth'i de taşımaya devam
+  eder.
+* **Dosya denetleme:** **Ayarlar** > **Dosya denetle**, bir ses ya da video dosyasının sesinde bu işareti arar ve nerede
+  duyulduğunu söyler. İnternetsiz çalışır. 0.12.3 veya daha eski sürümlerle yapılan dosyalarda okunabilen bir işaret
+  yoktur.
+* **Ticari kullanım için lisans:** pencerenin üstündeki yeni **Kişisel** / **Ticari** anahtarı, bir kez satın alınan
+  lisansla ürettiklerinizi satmanızı sağlıyor: [ticari lisans](https://hevlich.com/mimvox/commercial). Ticari mod
+  OmniVoice'u, onunla tasarlanan sesleri ve tam doğru Ukraynaca kelime vurgusunu soluk gösterir ve lisans numaranızı bu
+  modda ürettiğiniz konuşmaya yazar. Kişisel mod ücretsiz kalır. Ticari mod için ticari kullanıma izin veren bir ses
+  modeli gerekir, örneğin ZONOS3-Mini (2,7 GB): yalnızca OmniVoice varsa önce birini kurun.
+* **`mimvox-server` ile ticari lisans:** `mimvox-server licence` bir lisansı yükler, modu seçer ve durumu gösterir.
+  Ticari mod seçiliyse sunucu geçerli bir lisans olmadan başlamaz.
+* **Lisans hakkında küçük bir kart:** lisans yoksa uygulama bunu köşede günde en fazla bir kez, açılıştan 5–10 dakika
+  sonra gösterir; çalışırken hiç göstermez. **Bir daha gösterme** kartı kalıcı olarak kaldırır.
+
+### Önemli değişiklikler
+
+* **Eski sürümler:** Güncellemeler penceresi artık bu sürümden önceki sürümleri sunmuyor. Onlarda ne Kişisel ve Ticari
+  modlar ne de lisans var. Eski sürümler [sürüm sayfasında](https://github.com/tarpetos/mimvox/releases) duruyor.
 
 ## 0.12.3
 

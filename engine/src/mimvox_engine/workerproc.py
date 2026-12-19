@@ -16,7 +16,7 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
-from . import aio, memguard, paths
+from . import aio, components, memguard, paths
 from .i18n import t
 from .registry import EngineError
 
@@ -67,7 +67,6 @@ def worker_sentence(reason: str | None) -> str | None:
         "too_short_to_convert": t("worker.too_short_to_convert"),
         "description_unclear": t("worker.description_unclear"),
         "music_removal_missing": t("worker.music_removal_missing"),
-        "watermark_missing": t("worker.watermark_missing"),
     }
     return said.get(reason) if reason else None
 
@@ -84,12 +83,11 @@ def label(name: str, op: str = "") -> str:
         "holos": t("worker.label.holos"),
         "rvc": t("worker.label.rvc"),
         "speech": t("worker.label.speech"),
-        "watermark": t("worker.label.watermark"),
     }
     return ops.get(op) or names.get(name, name)
 
 
-NO_PICK = {"rvc", "speech", "watermark"}  # nothing else to pick for them
+NO_PICK = {"rvc", "speech"}  # nothing else to pick for them
 NO_MEMORY_WINERRORS = {8, 14, 1450, 1455}  # not enough memory / resources, the paging file is too small
 # WDDM moves other programs' video memory to system RAM, so after an out-of-memory the card looks free (measured: "3.2
 # of the card's 4.0 GB were free" beside a program holding 3 GB of a GTX 1650).
@@ -540,4 +538,6 @@ def child_env(**extra: str) -> dict[str, str]:
     # transformers 5.25+ fetches Hub kernels by default; the workers run offline and use the PyTorch ops.
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", USE_HUB_KERNELS="0", **extra)
     env.pop("PYTHONPATH", None)
+    if components.blocked("ukrainian"):  # omnivoice_stress.py, which prepares the text of every voice model
+        env["MIMVOX_STRESS_AUTO"] = ""
     return env

@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 import soundfile as sf
 
-from .. import pathcheck
+from .. import config, pathcheck, voices
 from ..i18n import t
 from ..registry import EngineError, method
 from . import pace, store
@@ -129,7 +129,7 @@ def _media_candidates(
         f = media_ref.file_at(mm, float(c["start_s"]), float(c["end_s"])) or {}
         clip, sr = store.cut_media(vdir, float(c["start_s"]), float(c["end_s"]))
         path = pdir / f"cand{start + k + 1}_media.wav"
-        write_wav(path, clip, sr)
+        write_wav(path, clip, sr, voices.copy_tag(mm.get("designed_by")))
         item = _public({**c, "source": "media", "part": None, "file": f.get("index")}, f.get("name"), median)
         item.update(
             recommended=(k == 0),
@@ -172,7 +172,7 @@ def reference_candidates(ctx: Any, params: dict[str, Any]) -> dict[str, Any]:
         y, sr = audio[n]
         clip = store._fade(y[int(c["start_s"] * sr) : int(c["end_s"] * sr)], sr)
         path = pdir / f"cand{k + 1}_part{n}.wav"
-        write_wav(path, clip, sr)
+        write_wav(path, clip, sr, voices.copy_tag(voices.part_origin(meta["parts"].get(str(n), {}))))
         item = _public(c, titles.get(n), median)
         item.update(recommended=(k == 0), is_current=_is_current(c, current), preview_path=path)
         out.append(item)
@@ -305,7 +305,7 @@ def _speech_language(value: Any) -> str:
     if not code or backends.for_language(code) is None:
         raise EngineError(
             "bad_request",
-            t("reference.no_model_for_language"),
+            (code and backends.commercial_advice(code)) or t("reference.no_model_for_language"),
         )
     return code
 
@@ -337,6 +337,7 @@ def add_reference(ctx: Any, params: dict[str, Any]) -> dict[str, Any]:
     if tts.is_busy():
         raise tts.busy_error(t("busy.add_reference"))
     y, sr = read_audio(Path(path).absolute())
+    origin = voices.origin(config.data_dir(ctx), path)
     if len(y) == 0:
         raise EngineError("bad_request", t("dataset.audio_empty"))
     if sr > store.MAX_RATE:
@@ -352,7 +353,8 @@ def add_reference(ctx: Any, params: dict[str, Any]) -> dict[str, Any]:
         )
     if duration > LANG_REF_MAX_S:
         raise EngineError("bad_request", t("reference.too_long", seconds=f"{duration:.0f}", max=f"{LANG_REF_MAX_S:g}"))
-    write_wav(vdir / f"reference_{code}.wav", store._fade(clip, sr), sr)
+    write_wav(vdir / f"reference_{code}.wav", store._fade(clip, sr), sr, voices.copy_tag(origin))
+    voices.set_origin(vdir, f"reference_{code}.wav", origin)
     tts.forget_reference()
     return {"language": code, "duration_s": round(duration, 2), "references": language_references(vdir)}
 
@@ -369,6 +371,7 @@ def remove_reference(ctx: Any, params: dict[str, Any]) -> dict[str, Any]:
     if tts.is_busy():
         raise tts.busy_error(t("busy.remove_reference"))
     path.unlink()
+    voices.set_origin(vdir, path.name, None, unread=False)
     sidecar = vdir / f"reference_{code}.omnivoice.json"
     if sidecar.is_file():
         sidecar.unlink()

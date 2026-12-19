@@ -14,12 +14,27 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import traceback
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from . import __version__, aio, config, gpu_fallback, i18n, media, memguard, pathcheck, paths, textlang, workerproc
+from . import (
+    __version__,
+    aio,
+    config,
+    gpu_fallback,
+    i18n,
+    licence,
+    marknumber,
+    media,
+    memguard,
+    pathcheck,
+    paths,
+    textlang,
+    workerproc,
+)
 from .i18n import t
 from .registry import EngineError, failure, handlers, method, methods, system_error
 
@@ -27,6 +42,10 @@ log = logging.getLogger("mimvox.server")
 
 SHUTDOWN_GRACE_S = 20.0
 _CLIENT: contextvars.ContextVar[str] = contextvars.ContextVar("mimvox_client", default="")
+
+
+def ends_job(event: str) -> bool:
+    return event == "redub.transcript" or event.endswith((".done", "_done", ".error", "_error", ".paused"))
 
 
 class Server:
@@ -44,6 +63,8 @@ class Server:
         self._job_ids = itertools.count(1)
         self._jobs: dict[str, asyncio.Task[Any]] = {}
         self._cancelled: set[str] = set()
+        self._ended: set[str] = set()
+        self._ending = threading.Lock()
         self._requests: set[asyncio.Task[Any]] = set()
         self._closing = False
         self.languages: dict[str, str] = {}
@@ -54,10 +75,21 @@ class Server:
             "vram_gb": 0.0,
         }
 
-    def _put(self, obj: dict[str, Any]) -> None:
-        line = (json.dumps(obj, ensure_ascii=False, separators=(",", ":"), default=paths.json_default) + "\n").encode(
-            "utf-8"
-        )
+    @staticmethod
+    def _line(obj: dict[str, Any]) -> bytes:
+        text = json.dumps(obj, ensure_ascii=False, separators=(",", ":"), default=paths.json_default) + "\n"
+        # A file name that is not UTF-8 holds half a surrogate pair, which the app's parser refuses even escaped.
+        return text.encode("utf-8", errors="replace")
+
+    def _writable(self, error: dict[str, Any], message: str) -> dict[str, Any]:
+        try:
+            self._line(error)
+        except Exception:
+            log.exception("an error could not be written")
+            return {"code": "internal", "message": message}
+        return error
+
+    def _put(self, line: bytes) -> None:
         aio.call_soon(self._outq.put_nowait, line)
 
     async def _write_lines(self) -> None:
@@ -87,15 +119,25 @@ class Server:
             log.warning("stdout writer did not finish")
 
     def emit(self, event: str, data: dict[str, Any], job: str | None = None) -> None:
-        self._put({"event": event, "job": job, "data": data})
+        message = {"event": event, "job": job, "data": data}
+        if job is None or not ends_job(event):
+            self._put(self._line(message))
+            return
+        with self._ending:
+            if job in self._ended:
+                log.warning("job %s ended before its %s", job, event)
+                return
+            line = self._line(message)  # before the mark: a line that fails is no end of the job
+            self._ended.add(job)
+        self._put(line)
 
     def _result(self, rid: Any, result: dict[str, Any]) -> None:
-        self._put({"id": rid, "result": result})
+        self._put(self._line({"id": rid, "result": result}))
 
     def _error(self, rid: Any, error: EngineError) -> None:
         if error.detail:
             log.warning("request failed: %s (%s)", error.message, error.detail)
-        self._put({"id": rid, "error": error.payload()})
+        self._put(self._line({"id": rid, "error": self._writable(error.payload(), t("errors.internal"))}))
 
     def start_job(self, fn: Callable[[str], Any]) -> str:
         job = f"job-{next(self._job_ids)}"
@@ -107,17 +149,24 @@ class Server:
         self._jobs[job] = self.loop.create_task(self._run_job(job, body), name=job)
 
     async def _run_job(self, job: str, body: Any) -> None:
+        error: Exception | None = None
         try:
             await body
         except asyncio.CancelledError:
             if not self._closing:
                 log.info("job %s cancelled", job)
+                error = EngineError("cancelled", t("errors.task_cancelled"))
         except Exception as exc:
             error = config.refused(exc) if isinstance(exc, pathcheck.Refused) else exc
-            self.emit("job.error", failure(error, t("errors.task_failed")), job=job)
+        else:
+            if not self._closing and job not in self._ended:
+                error = RuntimeError("the job ended without an event")
         finally:
             self._jobs.pop(job, None)
             self._cancelled.discard(job)
+        if error is not None:
+            failed = t("errors.task_failed")
+            self.emit("job.error", self._writable(failure(error, failed), failed), job=job)
 
     def cancelled(self, job: str) -> bool:
         return job in self._cancelled
@@ -127,9 +176,13 @@ class Server:
 
     def _cancel(self, job: str) -> None:
         task = self._jobs.get(job)  # (start_job schedules the task before it returns the id, so it exists by now)
-        if task is not None and not task.done():
-            self._cancelled.add(job)
-            task.cancel()
+        if task is None or task.done() or job in self._cancelled or job in self._ended:
+            return  # a second cancel would interrupt the job while it tidies up
+        if inspect.getcoroutinestate(task.get_coro()) == inspect.CORO_CREATED:
+            self.loop.call_soon(self._cancel, job)  # a task cancelled before its first step never runs its body
+            return
+        self._cancelled.add(job)
+        task.cancel()
 
     def job_running(self, job: str) -> bool:
         return job in self._jobs
@@ -220,14 +273,13 @@ class Server:
 
 
 async def _stop_workers() -> None:
-    from . import backends, rvc, speech, watermark, zsvc
+    from . import backends, rvc, speech, zsvc
     from .training import proc
 
     results = await asyncio.gather(
         rvc.shutdown(),
         speech.shutdown(),
         zsvc.shutdown(),
-        watermark.shutdown(),
         proc.kill_all(),
         *(b.close() for b in backends.all_backends()),
         return_exceptions=True,
@@ -323,20 +375,26 @@ def _components(ctx: Server, zero_shot_vc: bool) -> list[str]:
 
 def speech_models(ctx: Server) -> list[dict[str, Any]]:
     """The models a request may name in ``model`` (besides ``auto``), the main one first."""
-    from . import backends, marks
+    from . import backends
 
     for b in backends.all_backends():
         probe = getattr(b, "probe", None)
         if probe is not None:
             probe(ctx.runtime)
     installed = backends.selectable()
+    return _describe_models(installed)
+
+
+def _describe_models(installed: list[Any], auto: bool = True) -> list[dict[str, Any]]:
+    from . import backends, marks
+
     first = {lang: backends.best_first(installed, lang)[0] for b in installed for lang in b.languages}
     return [
         {
             "id": b.name,
             "name": b.label,
             "languages": sorted(b.languages),
-            "auto": sorted(lang for lang, best in first.items() if best is b),
+            "auto": sorted(lang for lang, best in first.items() if auto and best is b),
             "quality": backends.quality(b),
             "speed": backends.speed(b),
             "design": b.designs,
@@ -346,13 +404,22 @@ def speech_models(ctx: Server) -> list[dict[str, Any]]:
     ]
 
 
+def _blocked_models(found: list[str]) -> list[dict[str, Any]]:
+    """Those ``speech_models`` lists in Personal mode and the licence leaves out."""
+    from . import backends, components
+
+    wanted = set(found) - set(components.turned_off())
+    return _describe_models([b for b in backends.all_backends() if b.blocked() and b.name in wanted], auto=False)
+
+
 def hello_info(ctx: Server) -> dict[str, Any]:
     from . import components, translator
 
     zero_shot_vc = _zero_shot_vc(ctx)
     models = speech_models(ctx)
     found = _components(ctx, zero_shot_vc)
-    off = [c for c in found if components.off(c)]
+    blocked = [c for c in found if components.blocked(c)]
+    off = [c for c in found if components.off(c) and c not in blocked]
     return {
         "version": __version__,
         "device": {**ctx.device, "cpu_fallback": gpu_fallback.parts()},
@@ -360,9 +427,13 @@ def hello_info(ctx: Server) -> dict[str, Any]:
         "languages": speech_languages(),
         "translators": translator.installed(ctx.data_dir),
         "zero_shot_vc": zero_shot_vc and not components.off("native_accent"),
-        "components": [c for c in found if c not in off],
+        "components": [c for c in found if not components.off(c)],
         "components_off": off,
+        "components_blocked": blocked,
         "speech_models": models,
+        "speech_models_blocked": _blocked_models(found),
+        "commercial": licence.commercial(),
+        "licence": licence.label(licence.number()) if licence.commercial() else None,
     }
 
 
@@ -398,7 +469,7 @@ async def text_language(ctx: Server, params: dict[str, Any]) -> dict[str, Any]:
 
 
 def _load_handlers() -> None:
-    from . import book, components, design, media, results, textimport, tts, voices  # noqa: F401 - register their methods
+    from . import book, components, design, media, results, textimport, tts, voices, watermark  # noqa: F401 - register their methods
 
     # written by other modules; may not exist in every checkout
     for pkg in ("dataset", "training", "redub", "videoexport"):
@@ -507,12 +578,25 @@ def _import_cli(args: argparse.Namespace) -> int:
     return 0
 
 
+def _licence_number(text: str) -> int:
+    number = int(text) if text.isascii() and text.isdigit() else 0
+    if not 0 < number < marknumber.COUNT:
+        raise argparse.ArgumentTypeError(f"a licence number is 1 to {marknumber.COUNT - 1}, not {text!r}")
+    return number
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="mimvox_engine")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sp = sub.add_parser("serve", help="run the JSON-lines engine on stdin/stdout")
     sp.add_argument("--runtime", required=True, help="path to runtime.toml")
     sp.add_argument("--data-dir", required=True, help="data directory")
+    sp.add_argument(
+        "--commercial",
+        type=_licence_number,
+        metavar="NUMBER",
+        help="Commercial mode: the number of the licence the speech is made under (default: Personal mode)",
+    )
     ip = sub.add_parser("import", help="create a voice from existing recordings / RVC model and print it as JSON")
     ip.add_argument("--data-dir", required=True, help="data directory")
     ip.add_argument("--name", required=True, help="voice name")
@@ -528,6 +612,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.cmd == "import":
         return _import_cli(args)
+    licence.load(args.commercial)
     memguard.enter_scope()
 
     # Move the protocol channel to a private fd, then send everything else to stderr (also native writes to fd 1).
@@ -543,7 +628,7 @@ def main(argv: list[str] | None = None) -> int:
         folder = _data_folder(args.data_dir)
         if isinstance(folder, EngineError):
             failed = {"reason": folder.reason, "message": folder.message}
-            out.write(json.dumps({"event": "failed", "job": None, "data": failed}, ensure_ascii=False).encode() + b"\n")
+            out.write(Server._line({"event": "failed", "job": None, "data": failed}))
         else:
             code = asyncio.run(serve(args.runtime, folder, out, inp))
     except BaseException:

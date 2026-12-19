@@ -498,7 +498,7 @@ def speech_language(params: dict[str, Any], key: str = "language") -> tuple[str,
     if backend is None:
         raise EngineError(
             "bad_request",
-            t("tts.no_model_for_language", language=names.name(lang)),
+            backends.commercial_advice(lang) or t("tts.no_model_for_language", language=names.name(lang)),
             f"no voice model speaks {lang!r} (available: {', '.join(sorted(backends.languages()))})",
         )
     return lang, backend
@@ -510,8 +510,9 @@ def named_model(model: Any, lang: str) -> backends.TtsBackend:
         raise EngineError(
             "bad_request",
             f"'model' must be \"auto\" or one of: "
-            f"{', '.join(b.name for b in backends.all_backends() if b.name != 'holos')}",
+            f"{', '.join(b.name for b in backends.all_backends() if b.name != 'holos' and not b.blocked())}",
         )
+    backend.check_allowed()
     if backend.status() == "missing":
         raise EngineError("not_ready", t("tts.model_not_installed", model=backend.label))
     if lang not in backend.languages:
@@ -524,8 +525,11 @@ def check_backend_ready(backend: backends.TtsBackend) -> None:
     _check_state(backend.status())
 
 
-def check_speech_ready() -> None:
-    _check_state(speech_status())
+def check_speech_ready(lang: str) -> None:
+    state = speech_status()
+    if state == "missing" and (advice := backends.commercial_advice(lang)):
+        raise EngineError("not_ready", advice)
+    _check_state(state)
 
 
 def _check_state(state: str) -> None:
@@ -546,6 +550,7 @@ async def text_stress(ctx: Context, params: dict[str, Any]) -> dict[str, Any]:
         raise EngineError("bad_request", "'text' is required")
     if len(text) > 200_000:
         raise EngineError("bad_request", "text.stress takes at most 200,000 characters at a time")
+    HOLOS.check_allowed()
     if not HOLOS.available():
         raise EngineError("not_ready", t("tts.ukrainian_not_installed"))
     res = await HOLOS.stress(text)
@@ -571,6 +576,7 @@ async def tts_generate(ctx: Context, params: dict[str, Any]) -> dict[str, Any]:
         requested = "own"
     check_backend_ready(backend)
     meta = await aio.run_io(voices.read_meta, data, voice_id)  # not_found
+    await voices.check_commercial(data, voice_id)
     out_fmt = await aio.run_io(media.output_format, params)
     rvc_rate = rvc.index_rate_for(index_rate, lang, meta.get("language"))  # capped for foreign languages
     ref = data.reference(voice_id)
@@ -725,8 +731,6 @@ async def _generate(
         synth_ref, ref_text, pitch = (native.ref.path, native.ref.text, native.pitch) if native else (ref, None, 0)
         if native is not None:
             index_rate = native.index_rate
-        if watermark.needed(backend.name, zs is not None or worker is not None):
-            watermark.warm()
         await speech.yield_gpu()  # Whisper (if warm) leaves the GPU to the speech model and RVC
         log.info(
             "job %s: %s (accent %s%s), %d segment(s), RVC index %s pitch %+d: %s",
@@ -777,8 +781,7 @@ async def _generate(
                 elif worker is not None:
                     src = jobdir / f"s{i}_rvc.wav"
                     await worker.convert(path, src, pth, idx, index_rate, pitch=pitch)
-                if watermark.needed(backend.name, zs is not None or worker is not None):
-                    await watermark.mark(src)
+                await watermark.mark(src)
                 last = i == len(segs) - 1
                 x, chunk, dur, spoken[i] = await aio.run_io(_chunk_from, src, i, last, pause, jobdir)
                 chunks[i] = x
@@ -936,8 +939,7 @@ async def voices_warm(ctx: Context, params: dict[str, Any]) -> dict[str, Any]:
     has_ref, has_pth = await aio.run_io(lambda: (ref.is_file(), pth.is_file()))
     if not has_ref:
         raise EngineError("not_found", t("tts.no_recording"))
-    check_speech_ready()
-    watermark.warm()
+    check_speech_ready(lang)
     if OMNIVOICE.status() == "missing":
         if (await aio.run_io(reflang.detected, ref))[0] is not None:
             return {"warming": False, "reason": "already_warm"}
@@ -1052,7 +1054,7 @@ async def release_gpu(ctx: Context, holder: str | None = None) -> None:
             await b.release()
         except Exception:
             log.exception("TTS backend %s could not release the GPU", b.name)
-    await asyncio.gather(rvc.shutdown(), speech.shutdown(), zsvc.shutdown(), watermark.shutdown())
+    await asyncio.gather(rvc.shutdown(), speech.shutdown(), zsvc.shutdown())
 
 
 def reacquire_gpu(ctx: Context) -> asyncio.Task[None] | None:

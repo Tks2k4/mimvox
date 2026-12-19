@@ -6,6 +6,7 @@ use super::components::{
     segmented_help, status_dot,
 };
 use super::lang;
+use super::licence::{self, Item};
 use super::playbar;
 use super::shell::{self, EngineStatus, VoiceInfo};
 use super::theme::{self, Palette, motion, ty};
@@ -37,10 +38,12 @@ pub struct Take {
     pub elapsed_s: Option<f32>,
     /// Unix seconds.
     pub created: f64,
+    pub personal: bool,
 }
 
 impl Take {
     pub fn from_entry(id: u64, e: protocol::OutputEntry) -> Take {
+        let personal = e.personal();
         let text = e.text.filter(|t| !t.trim().is_empty() && !e.legacy).unwrap_or_else(|| e.name.clone());
         let play = e.path_play.filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| e.path.clone());
         Take {
@@ -52,6 +55,7 @@ impl Take {
             duration_s: e.duration_s.unwrap_or(0.0),
             elapsed_s: e.elapsed_s,
             created: e.created,
+            personal,
         }
     }
 }
@@ -328,6 +332,10 @@ pub(crate) fn note_reference(s: &mut AppState, voice_id: &str, lang: &str, used:
     }
 }
 
+pub(crate) fn active_is_greyed(s: &AppState) -> bool {
+    shell::active_voice(s).is_some_and(|v| licence::personal_only(s, Item::Voice(v)).is_some())
+}
+
 fn blocker(s: &AppState) -> Option<String> {
     match &s.shell.engine {
         EngineStatus::Idle | EngineStatus::Starting { .. } => return Some(t("speak.wait_engine")),
@@ -338,6 +346,9 @@ fn blocker(s: &AppState) -> Option<String> {
     }
     if shell::active_voice(s).is_none() {
         return Some(t("speak.add_voice_first"));
+    }
+    if active_is_greyed(s) {
+        return Some(t("licence.choose_voice"));
     }
     if s.book.running() {
         return Some(t("speak.book_reading"));
@@ -363,6 +374,9 @@ pub fn generate(s: &mut AppState) {
         shell::toast(s, Tone::Warning, why);
         return;
     }
+    if licence::asks_origin_of_active(s) {
+        return;
+    }
     let Some(voice) = shell::active_voice(s).cloned() else { return };
     let lang = language(s);
     let out = super::formats::output_format(s);
@@ -377,7 +391,7 @@ pub fn generate(s: &mut AppState) {
         &lang,
         &out,
         accent,
-        s.speak.exact_stress,
+        exact_stress(s),
         &model(s),
     );
     shell::stop_audio(s);
@@ -468,7 +482,7 @@ pub fn on_engine(s: &mut AppState, msg: &EngineMsg) {
             s.speak.text_language = result.as_ref().ok().and_then(|v| v["language"].as_str()).map(str::to_owned);
             return;
         }
-        EngineMsg::Ready(_) => (s.speak.lang_asked, s.speak.lang_req) = (None, None),
+        EngineMsg::Ready(_) | EngineMsg::Exited { .. } => (s.speak.lang_asked, s.speak.lang_req) = (None, None),
         _ => {}
     }
     let Gen::Active(mut a) = s.speak.gen_.clone() else { return };
@@ -518,6 +532,7 @@ pub fn on_engine(s: &mut AppState, msg: &EngineMsg) {
                         (s.shell.now - a.started) as f32
                     }),
                     created: super::history::now_unix(),
+                    personal: licence::makes_personal(s),
                 };
                 if let Some(e) = take.elapsed_s.filter(|_| done.duration_s >= SPEED_SAMPLE_S) {
                     super::book::note_speed(s, a.preset.clone(), e / done.duration_s);
@@ -533,7 +548,7 @@ pub fn on_engine(s: &mut AppState, msg: &EngineMsg) {
                     shell::toast(s, Tone::Warning, n);
                 }
             }
-            EngineEvent::TtsError { error, .. } => {
+            EngineEvent::TtsError { error, .. } | EngineEvent::JobError { error, .. } => {
                 if error.code != "cancelled" {
                     let text = friendly_error(&error);
                     shell::toast(s, Tone::Danger, text);
@@ -1024,12 +1039,17 @@ pub(crate) fn style_language(s: &AppState) -> String {
     if s.screen == Screen::Speak && s.book.shown { super::book::book_language(s) } else { language(s) }
 }
 
+/// The saved choice, off where HolosTTS cannot be used.
+pub(crate) fn exact_stress(s: &AppState) -> bool {
+    s.speak.exact_stress && licence::personal_only(s, Item::Model("holos")).is_none()
+}
+
 /// HolosTTS reads: Ukrainian with exact stress, and a model that hands it over (Auto or OmniVoice).
 pub(crate) fn exact_ukrainian(s: &AppState) -> bool {
     let lang = style_language(s);
     lang == "uk"
         && super::setuprun::has(s, "ukrainian")
-        && s.speak.exact_stress
+        && exact_stress(s)
         && matches!(model_for(s, &lang).as_str(), "auto" | "omnivoice")
 }
 
@@ -1132,9 +1152,14 @@ pub fn model(s: &AppState) -> String {
     model_for(s, &style_language(s))
 }
 
-/// The Model choice for text in `code`: Auto when the chosen model does not speak it.
+pub(super) fn usable(s: &AppState, id: &str) -> bool {
+    licence::personal_only(s, Item::Model(id)).is_none()
+}
+
+/// The Model choice for text in `code`: Auto when the chosen model does not speak it or is for personal use only.
 pub fn model_for(s: &AppState, code: &str) -> String {
-    let ok = s.shell.speech_models.iter().any(|m| m.id == s.speak.model && m.languages.iter().any(|l| l == code));
+    let ok = s.shell.speech_models.iter().any(|m| m.id == s.speak.model && m.languages.iter().any(|l| l == code))
+        && usable(s, &s.speak.model);
     if ok { s.speak.model.clone() } else { "auto".into() }
 }
 
@@ -1144,7 +1169,7 @@ pub fn reads(s: &AppState, code: &str) -> String {
     if model != "auto" {
         return model;
     }
-    let auto = s.shell.speech_models.iter().find(|m| m.auto.iter().any(|l| l == code));
+    let auto = s.shell.speech_models.iter().find(|m| m.auto.iter().any(|l| l == code) && usable(s, &m.id));
     auto.map_or(model, |m| m.id.clone())
 }
 
@@ -1155,7 +1180,7 @@ pub fn copies_accent(s: &AppState, code: &str) -> bool {
 
 /// How clearly `code` sounds in the model that reads it: `good`, `fair` or `weak`.
 pub fn clarity<'a>(s: &'a AppState, code: &str) -> Option<&'a str> {
-    if s.speak.exact_stress && holos_offered(s, code) && matches!(model_for(s, code).as_str(), "auto" | "omnivoice") {
+    if exact_stress(s) && holos_offered(s, code) && matches!(model_for(s, code).as_str(), "auto" | "omnivoice") {
         return None;
     }
     let id = reads(s, code);
@@ -1214,7 +1239,7 @@ fn model_row(s: &AppState, p: Palette) -> Option<El> {
         return None;
     }
     let chosen = if exact_ukrainian(s) { "holos".to_owned() } else { model_for(s, &code) };
-    let unsupported = (s.speak.model != "auto" && chosen == "auto")
+    let unsupported = (s.speak.model != "auto" && chosen == "auto" && usable(s, &s.speak.model))
         .then(|| s.shell.speech_models.iter().find(|m| m.id == s.speak.model))
         .flatten()
         .map(|m| tf("speak.model_unsupported", &[("model", &m.name), ("lang", &lang::name(&code))]));
@@ -1249,10 +1274,13 @@ fn model_row(s: &AppState, p: Palette) -> Option<El> {
     Some(c)
 }
 
-/// The Model menu's items: HolosTTS first when it is offered, then Auto and the installed models.
+/// The Model menu's items: HolosTTS first when it is offered, then Auto and the installed models; those for personal
+/// use only are last.
 fn model_ids(s: &AppState, code: &str) -> Vec<String> {
     let holos = holos_offered(s, code).then(|| "holos".to_owned());
-    holos.into_iter().chain(["auto".to_owned()]).chain(s.shell.speech_models.iter().map(|m| m.id.clone())).collect()
+    let all = holos.into_iter().chain(["auto".to_owned()]).chain(s.shell.speech_models.iter().map(|m| m.id.clone()));
+    let (usable, greyed): (Vec<_>, Vec<_>) = all.partition(|id| usable(s, id));
+    [usable, greyed].concat()
 }
 
 pub fn model_overlay(s: &AppState, p: Palette) -> Option<El> {
@@ -1281,45 +1309,48 @@ pub fn model_overlay(s: &AppState, p: Palette) -> Option<El> {
                 .key(format!("speed-{id}"))
                 .help(tf("speak.model_speed_help", &[("x", &m.speed)]))
         });
-        let pick = id.clone();
-        list = list.child(
-            row()
-                .key(format!("speak-model-{id}"))
-                .role("button")
-                .label(label.clone())
-                .checked(on)
-                .w_full()
-                .min_h(40.0)
-                .px(12.0)
-                .py(6.0)
-                .gap(10.0)
-                .center_y()
-                .radius(16.0)
-                .fill(if on { p.accent.alpha(0.16) } else { Color::TRANSPARENT })
-                .hover(p.glass_hover)
-                .focusable(true)
-                .motion(motion::UI)
-                .on_press(move |s: &mut AppState| {
-                    s.speak.model_menu = false;
-                    pick_model(s, &pick);
-                })
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(1.0)
-                        .child(
-                            row()
-                                .gap(6.0)
-                                .center_y()
-                                .child(text(label).font(ty::LABEL).color(p.text).a11y_hidden())
-                                .children(clear)
-                                .children(speed),
-                        )
-                        .child(text(help).font(ty::CAPTION).color(p.text_faint).wrap().a11y_hidden()),
-                )
-                .child(el().w(16.0).children(on.then(|| icon_el(&icons::CHECK, 14.0, p.accent)))),
-        );
+        let why = licence::personal_only(s, Item::Model(&id));
+        let dim = if why.is_some() { 0.42 } else { 1.0 };
+        let facts: Vec<El> =
+            if why.is_some() { vec![licence::personal_badge(p)] } else { clear.into_iter().chain(speed).collect() };
+        let item = row()
+            .key(format!("speak-model-{id}"))
+            .role("button")
+            .label(label.clone())
+            .checked(on)
+            .w_full()
+            .min_h(40.0)
+            .px(12.0)
+            .py(6.0)
+            .gap(10.0)
+            .center_y()
+            .radius(16.0)
+            .fill(if on { p.accent.alpha(0.16) } else { Color::TRANSPARENT })
+            .motion(motion::UI)
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(1.0)
+                    .child(
+                        row()
+                            .gap(6.0)
+                            .center_y()
+                            .child(text(label).font(ty::LABEL).color(p.text).opacity(dim).a11y_hidden())
+                            .children(facts),
+                    )
+                    .child(
+                        text(why.clone().unwrap_or(help)).font(ty::CAPTION).color(p.text_faint).wrap().a11y_hidden(),
+                    ),
+            )
+            .child(el().w(16.0).children(on.then(|| icon_el(&icons::CHECK, 14.0, p.accent))));
+        list = list.child(match why {
+            Some(why) => item.aria_disabled(true).focusable(true).help(why),
+            None => item.hover(p.glass_hover).focusable(true).on_press(move |s: &mut AppState| {
+                s.speak.model_menu = false;
+                pick_model(s, &id);
+            }),
+        });
     }
     let panel = col()
         .key("speak-model-menu")
@@ -1331,9 +1362,21 @@ pub fn model_overlay(s: &AppState, p: Palette) -> Option<El> {
         .border_gradient(1.0, p.rim_top, p.rim_bottom)
         .shadow(18.0, 50.0, p.shadow)
         .backdrop_blur(28.0)
+        .min_h(0.0)
+        // A press on a greyed model stays here: it would reach the scrim and close the menu.
+        .on_press(|_: &mut AppState| {})
         .anchored_fit("speak-model-chip", Side::Bottom, Align::End, 8.0)
         .transition(rune::Transition::scale(0.98))
-        .child(list);
+        .child(
+            col()
+                .key("speak-model-list")
+                .w_full()
+                .shrink()
+                .min_h(0.0)
+                .scroll(ScrollSpec { stick_bottom: false })
+                .scroll_edge_fade(12.0)
+                .child(list),
+        );
     Some(
         el().key("speak-model-layer")
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -1343,15 +1386,40 @@ pub fn model_overlay(s: &AppState, p: Palette) -> Option<El> {
 }
 
 pub fn model_languages(s: &AppState) -> Option<&[String]> {
-    s.shell.speech_models.iter().find(|m| m.id == s.speak.model).map(|m| m.languages.as_slice())
+    s.shell.speech_models.iter().find(|m| m.id == s.speak.model && usable(s, &m.id)).map(|m| m.languages.as_slice())
+}
+
+pub(super) fn take_settings(s: &mut AppState, was: &Value) {
+    let number = |key: &str| was[key].as_f64().map(|n| n as f32);
+    if let Some(speed) = number("speed") {
+        (s.speak.speed, s.speak.speed_dirty) = (speed, true);
+    }
+    s.speak.voice_match = number("voice_match").unwrap_or(s.speak.voice_match);
+    match was["quality"].as_str() {
+        Some("fast") => s.speak.quality = Quality::Fast,
+        Some("best") => s.speak.quality = Quality::Best,
+        _ => {}
+    }
+    let model = was["model"].as_str().filter(|id| usable(s, id)).unwrap_or("auto").to_owned();
+    // A greyed choice reads as Auto already, and comes back in Personal mode.
+    if model != "auto" || usable(s, &s.speak.model) {
+        (s.speak.model, s.speak.model_dirty) = (model, true);
+    }
+    // "own" is also what the engine keeps where the accent is no choice.
+    let native = was["accent"] == "native-us";
+    if native || accent_param(s, was["language"].as_str().unwrap_or_default()).is_some() {
+        (s.speak.native_accent, s.speak.accent_dirty) = (native, true);
+    }
 }
 
 fn pick_model(s: &mut AppState, id: &str) {
     // HolosTTS is OmniVoice's place with exact stress on; another model turns exact stress off.
     let holos = id == "holos";
-    if s.speak.exact_stress != holos && holos_offered(s, &style_language(s)) {
+    if s.speak.exact_stress != holos && usable(s, "holos") && holos_offered(s, &style_language(s)) {
         s.speak.exact_stress = holos;
-        super::onboarding::save_setting("exact_stress", serde_json::json!(holos));
+        if !s.shell.scripted() {
+            super::onboarding::save_setting("exact_stress", serde_json::json!(holos));
+        }
     }
     let id = if holos { "omnivoice" } else { id };
     s.speak.model = id.to_owned();
@@ -1428,7 +1496,7 @@ fn language_row(s: &AppState, p: Palette) -> El {
         c = c.child(
             text(tf("speak.stress_hint", &[("word", &"співак+ом")])).font(ty::CAPTION).color(p.text_faint).wrap(),
         );
-        if !super::setuprun::has(s, "ukrainian") {
+        if !super::setuprun::has(s, "ukrainian") && usable(s, "holos") {
             c = c.child(super::setuprun::install_line(s, p, "ukrainian", &t("speak.exact_stress")));
         }
     } else if code == "ru" {
@@ -1713,7 +1781,8 @@ fn take_row(s: &AppState, p: Palette, take: &Take) -> El {
         duration_s: take.duration_s,
         ..Default::default()
     };
-    let export = super::formats::export_button(p, menu, true);
+    let why = licence::personal_only(s, Item::Result { personal: take.personal });
+    let export = super::formats::export_button(p, menu, true, why.clone());
     glass_card(p)
         .key(format!("take{id}"))
         .w_full()
@@ -1725,8 +1794,23 @@ fn take_row(s: &AppState, p: Palette, take: &Take) -> El {
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(1.0)
-                    .child(text(one_line(&take.text)).key("take-name").font(ty::LABEL).color(p.text).truncate())
-                    .child(text(meta).font(ty::CAPTION).color(p.text_faint)),
+                    .child(
+                        text(one_line(&take.text))
+                            .key("take-name")
+                            .font(ty::LABEL)
+                            .color(p.text)
+                            .opacity(if why.is_some() { licence::GREYED } else { 1.0 })
+                            .truncate(),
+                    )
+                    .child(
+                        row()
+                            .w_full()
+                            .flex_wrap()
+                            .gap(8.0)
+                            .center_y()
+                            .child(text(meta).font(ty::CAPTION).color(p.text_faint))
+                            .children(why.map(|why| licence::personal_note(p, format!("take-personal{id}"), why))),
+                    ),
             ),
         )
         .child(if trash::confirming(s, trash::Kind::Speak, id) {
@@ -1785,6 +1869,7 @@ fn demo_takes(s: &mut AppState) {
         duration_s: d,
         elapsed_s: Some(e),
         created: 0.0,
+        personal: true,
     };
     s.speak.takes = vec![
         mk(
@@ -1939,6 +2024,7 @@ pub fn scene_history(s: &mut AppState) {
         duration_s: 4.2,
         elapsed_s: Some(3.1),
         created: 1_794_582_062.0,
+        personal: true,
     });
     let page = json!({ "more": true, "results": [
         { "id": "20261113_141500", "kind": "speak", "legacy": false, "name": "20261113_141500.mp3", "created": 1_794_578_900.5,
@@ -2136,6 +2222,22 @@ pub fn scene_engine_models_missing(s: &mut AppState) {
 }
 
 #[cfg(test)]
+pub(super) const ASKED: &[shell::Asked] = &[
+    shell::Asked {
+        what: "speech",
+        ask: |s| s.speak.gen_ = Gen::Active(Active::new(7, 0.0, "Hello.".into(), "a".into())),
+        asks: |s| s.speak.is_generating(),
+        waits: Some("modules.busy_speech"),
+    },
+    shell::Asked {
+        what: "the language of the text",
+        ask: |s| s.speak.lang_req = Some(7),
+        asks: |s| s.speak.lang_req.is_some(),
+        waits: None,
+    },
+];
+
+#[cfg(test)]
 mod text_tests {
     use super::*;
 
@@ -2175,8 +2277,10 @@ mod text_tests {
         demo_models(&mut s);
         assert_eq!(model_ids(&s, "uk"), ["holos", "auto", "omnivoice", "voxcpm", "chatterbox", "zonos", "dots"]);
         s.speak.exact_stress = true;
+        let saved = super::super::onboarding::setting("exact_stress");
         pick_model(&mut s, "auto");
         assert!(!s.speak.exact_stress);
+        assert_eq!(super::super::onboarding::setting("exact_stress"), saved);
         assert_eq!(s.speak.model, "auto");
         assert_eq!(model_ids(&s, "en")[0], "auto");
     }

@@ -29,6 +29,7 @@ from . import (
     backends,
     cast,
     config,
+    licence,
     marks,
     media,
     narration,
@@ -333,6 +334,7 @@ def summary(data: config.DataDir, book: dict[str, Any], state: dict[str, Any]) -
         "output_format": (book.get("settings") or {}).get("output_format"),
         "words": book.get("words"),
         "ref": book.get("ref"),
+        "licence": licence.read_label(book.get("licence")),
         "created": book.get("created"),
         "updated": state.get("updated"),
         "error": state.get("error"),
@@ -446,6 +448,7 @@ async def _voice(ctx: Context, data: config.DataDir, st: dict[str, Any], voice_i
     tts.check_backend_ready(backend)
     voice_id = voice_id or st["voice_id"]
     meta = await aio.run_io(voices.read_meta, data, voice_id)
+    await voices.check_commercial(data, voice_id)
     out_fmt = await aio.run_io(media.output_format, st)
     voice_match = float(st["voice_match"])
     rvc_rate = rvc.index_rate_for(voice_match, lang, meta.get("language"))
@@ -539,6 +542,7 @@ def _create(
         "created": time.time(),
         "folder": str(folder),
         "settings": settings,
+        "licence": licence.label(licence.number()) if licence.commercial() else None,
         "words": sum(int(c["words"]) for c in chapters),
         "chapters": chapters,
     }
@@ -565,6 +569,7 @@ def _add_chapters(
     """Appends the chapters the book lacks (by text), read on with the voices in ``overrides`` from now on."""
     with _LOCK:
         book, state = _load(data, bid)
+        licence.check_book(book.get("licence"))
         _apply(book, overrides or {})
         have = {str(c.get("text") or "") for c in book["chapters"]}
         new = [c for c in chapters if c["text"] not in have]
@@ -635,6 +640,7 @@ async def book_start(ctx: Context, params: dict[str, Any]) -> dict[str, Any]:
             "chapters": len(book["chapters"]),
             "words": book.get("words"),
             "ref": ref,
+            "licence": licence.read_label(book.get("licence")),
             "existing": True,
         }
         if bid in _RUNNING:
@@ -672,6 +678,7 @@ async def _start_new(ctx: Context, data: config.DataDir, params: dict[str, Any],
         "chapters": len(chapters),
         "words": book["words"],
         "ref": ref,
+        "licence": licence.read_label(book.get("licence")),
         "existing": False,
         "status": "running",
         **v.choice.fields(),
@@ -802,6 +809,7 @@ async def _overrides(data: config.DataDir, params: dict[str, Any]) -> dict[str, 
     for vid in [out.get("voice_id"), *(out.get("voices") or {}).values()]:
         if vid:
             await aio.run_io(voices.read_meta, data, vid)
+            await voices.check_commercial(data, vid)
             if not await aio.run_io(data.reference(vid).is_file):
                 raise EngineError("not_found", t("book.no_recording"))
     return out
@@ -864,6 +872,7 @@ async def book_resume(ctx: Context, params: dict[str, Any]) -> dict[str, Any]:
         raise EngineError("busy", t("book.reading_already"))
     if state.get("status") == "done":
         raise EngineError("bad_request", t("book.finished"))
+    licence.check_book(book.get("licence"))
     overrides = await _overrides(data, params)
     if overrides:
         book = await aio.run_io(_set_settings, data, bid, overrides)
@@ -876,6 +885,7 @@ async def book_resume(ctx: Context, params: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _resume(ctx: Context, data: config.DataDir, bid: str, book: dict[str, Any]) -> dict[str, Any]:
+    licence.check_book(book.get("licence"))
     vs = await _voices(ctx, data, book["settings"])
     v = vs["narrator"]
     return {"job": _start(ctx, data, bid, vs), **v.choice.fields(), **v.ref_fields}
@@ -996,6 +1006,7 @@ async def book_reread(ctx: Context, params: dict[str, Any]) -> dict[str, Any]:
 
 async def _reread_checked(data: config.DataDir, bid: str, params: dict[str, Any]) -> dict[str, Any]:
     book, state = await aio.run_io(_load, data, bid)
+    licence.check_book(book.get("licence"))
     n = len(book["chapters"])
     raw = params.get("chapters")
     if raw is None:
@@ -1213,7 +1224,7 @@ def _append(
     stats = cs.setdefault("stats", [])
     del stats[i:]
     lead = narration.LEAD_MS / 1000.0 if i == 0 else 0.0
-    stats.append({**stat, "at": round(int(cs.get("bytes") or 0) / BYTES_PER_S + lead, 3)})
+    stats.append({**stat, "at": round(int(cs.get("bytes") or 0) / BYTES_PER_S + lead, 3), "licence": licence.number()})
     with pcm.open("ab") as fh:
         if fh.tell() != int(cs.get("bytes") or 0):
             fh.truncate(int(cs.get("bytes") or 0))
@@ -1245,6 +1256,7 @@ def _finish_chapter(
     import soundfile as sf
 
     pcm = _pcm_path(data, bid, k)
+    made_under = licence.joined(s.get("licence") for s in state["chapters"][k].get("stats") or [])
     folder = Path(book["folder"])
     folder.mkdir(parents=True, exist_ok=True)
     stem = book["chapters"][k]["file"]
@@ -1267,7 +1279,7 @@ def _finish_chapter(
     gain = meter.gain()
     try:
         with sf.SoundFile(part, "w", SR, 1, "PCM_16", format="RF64" if size > WAV_LIMIT else "WAV") as out:
-            out.comment = au.AI_TAG
+            out.comment = au.ai_tag(made_under)
             for x in blocks():
                 out.write(np.clip(x * gain, -1.0, 1.0))
         part.replace(wav)
@@ -1287,7 +1299,7 @@ def _finish_chapter(
         ext = media._EXPORT[fmt]["ext"]
         dest = folder / f"{stem}.{ext}"
         try:
-            media.export(wav, fmt, dest, ENCODE_QUALITY, ai_generated=True)
+            media.export(wav, fmt, dest, ENCODE_QUALITY, ai_generated=au.ai_tag(made_under))
             wav.unlink()
             path = dest
         except EngineError as exc:
@@ -1321,6 +1333,7 @@ def _finish_chapter(
                 "path": str(path),
                 "duration_s": duration_s,
                 "level": level,
+                "licence": licence.read_label(made_under),
                 "segments_path": str(timing) if timing else None,
             }
         )
@@ -1362,6 +1375,12 @@ def _ffmeta(s: str) -> str:
     return re.sub(r"([=;#\\\n])", r"\\\1", s)
 
 
+def _chapters_licences(state: dict[str, Any]) -> tuple[int, ...]:
+    """The licences the finished chapters were made under, none when one is Personal: so is one without the field."""
+    done = (cs for cs in state["chapters"] if cs.get("status") == "done" and cs.get("path"))
+    return licence.joined(cs.get("licence") for cs in done)
+
+
 def _make_m4b(
     data: config.DataDir,
     bid: str,
@@ -1382,12 +1401,7 @@ def _make_m4b(
     work.mkdir(parents=True, exist_ok=True)
     lst, meta = work / "m4b.txt", work / "m4b.meta"
     rows, at_ms = [], 0
-    lines = [
-        ";FFMETADATA1",
-        f"title={_ffmeta(str(book.get('title') or 'Book'))}",
-        "genre=Audiobook",
-        f"comment={_ffmeta(au.AI_TAG)}",
-    ]
+    lines: list[str] = []
     for c, cs in sorted(zip(book["chapters"], state["chapters"]), key=lambda p: str(p[0].get("file") or "")):
         if cs.get("status") != "done" or not cs.get("path"):
             continue
@@ -1403,8 +1417,14 @@ def _make_m4b(
         at_ms += dur
     if not rows:
         return None
+    head = [
+        ";FFMETADATA1",
+        f"title={_ffmeta(str(book.get('title') or 'Book'))}",
+        "genre=Audiobook",
+        f"comment={_ffmeta(au.ai_tag(_chapters_licences(state)))}",
+    ]
     lst.write_text("\n".join(rows) + "\n", encoding="utf-8", newline="\n")
-    meta.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    meta.write_text("\n".join([*head, *lines]) + "\n", encoding="utf-8", newline="\n")
     dest = Path(book["folder"]) / f"{safe_name(str(book.get('title') or 'Book')) or 'Book'}.m4b"
     part = dest.with_name(dest.name + ".part.m4b")
     cmd = [
@@ -1739,7 +1759,6 @@ async def _run(ctx: Context, job: str, data: config.DataDir, bid: str, vs: dict[
         roles = await _cast_stage(ctx, job, data, bid, book, state) if book["settings"].get("cast") else None
         lives = {name: await _live(vv) for name, vv in vs.items()}
         choice = lives["narrator"].choice
-        watermark.warm()
         await speech.yield_gpu()
         todo_ch = [k for k, cs in enumerate(state["chapters"]) if cs.get("status") != "done"]
         log.info(
@@ -1797,8 +1816,7 @@ async def _run(ctx: Context, job: str, data: config.DataDir, bid: str, vs: dict[
             elif lv.v.worker is not None:
                 dst = jobdir / f"c{k}_s{i}_rvc{tag}.wav"
                 await lv.v.worker.convert(path, dst, lv.v.pth, lv.v.idx, lv.index_rate, pitch=lv.pitch)
-            if watermark.needed(v.backend.name, dst is not path):
-                await watermark.mark(dst)
+            await watermark.mark(dst)
             return dst
 
         async def produce() -> None:
@@ -2037,19 +2055,19 @@ async def _run(ctx: Context, job: str, data: config.DataDir, bid: str, vs: dict[
             },
         )
     except asyncio.CancelledError:
-        why = _STOP.pop(bid, None)
-        if state is not None and why == "cancel":
-            await aio.run_io(_drop_partial, data, bid, state, "cancelled")
-            end("book.error", {"code": "cancelled", "message": t("book.cancelled")})
-        elif state is not None and why == "pause":
+        if bid not in _STOP and aio.closing():  # state.json still says "running": the next engine offers a resume
+            raise
+        if book is None or state is None:
+            book, state = await aio.run_io(_load, data, bid)
+        if _STOP.get(bid) != "cancel":
             state["status"] = "paused"
             await aio.run_io(_save_state, data, bid, state)
+        if _STOP.get(bid) == "cancel":  # asked for, maybe while the pause was saved
+            await aio.run_io(_drop_partial, data, bid, state, "cancelled")
+            end("book.error", {"code": "cancelled", "message": t("book.cancelled")})
+        else:
             _RUNNING.pop(bid, None)
-            end("book.paused", summary(data, book, state) if book is not None else {})
-        else:  # the engine is shutting down: state.json still says "running", so the next engine offers a resume
-            _RUNNING.pop(bid, None)
-            tts.release_job(job)
-            raise
+            end("book.paused", summary(data, book, state))
     except Exception as exc:
         error = failure(exc, t("book.failed_error"))
         await _failed(data, bid, state, error)

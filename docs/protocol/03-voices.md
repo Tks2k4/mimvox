@@ -6,6 +6,42 @@
 changes `language`, the language the voice was recorded in: the preset `preset` is looked up in that language (for the
 reference-clip part titles). `training_paused`: see [Pause and resume](04-recording.md#pause-and-resume).
 
+## Where a voice comes from
+The engine works it out itself when a sample or a recording comes in (`voices.import`, `into`, `dataset.add`,
+`voices.add_reference`, `voices.reference_from_media`, `media.combine`) and keeps it in `voice.json` as `designed_by`:
+
+| `designed_by` | The voice's sample is |
+| --- | --- |
+| a model id | the `reference` of a take of `voices.design`, also one made in Personal mode: its `take.json` names the model |
+| `unknown` | speech Mimvox made without a licence: the file's tag or its result sidecar says so, and not which model; also HolosTTS's reading of a take |
+| `none` | any other file, so the user's own recording |
+| absent | not known: a voice or a media pool from before this field, or a file whose tags could not be read |
+
+- `clips_designed_by` is the same for each `reference_<lang>.wav`, also when it is `none`: a clip that is not in it is
+  from before this field, so not known. `designed_by` of a part in `dataset/meta.json` is it for a recording,
+  `trained_on` for what the trained model learned from, and `recordings_designed_by` for the recordings a bundle left
+  behind; each of these only when it is not `none`.
+- A file in a voice's own folder has the origin the voice keeps for it. Every clip the engine cuts or copies from
+  speech that is not commercial (samples, recordings, the media pool, the previews of `voices.reference_candidates`, the
+  file of `media.combine`) carries the Personal tag `AI-generated with Mimvox`, so a download and an upload keep the
+  origin. A file's own tag is never overridden by a more permissive answer, except for the `reference` of a take.
+- `not_commercial` (both modes) is true when any one of them is `unknown` or a model of `licence.BLOCKED`. Commercial
+  mode then refuses the voice. Removing the recording or the clip clears it; a trained model stays so until it is
+  trained again, and `recordings_designed_by` until the sample is replaced.
+- `origin_unread` (in `voice.json` a list of `reference.wav`, `reference_<lang>.wav`, `dataset` and `rvc/model.pth`, true
+  in a part) marks what came from a file whose tags could not be read, for example when ffprobe failed.
+- `origin_unknown` is true with any `origin_unread`, and for a voice without `designed_by` that nothing shows to be
+  recorded: no recordings, preset, training or media of its own. A language clip that is not in `clips_designed_by` does
+  not set it: the app made such a clip only from a recording or a file the user chose. Personal mode uses it as any
+  other; Commercial mode refuses it with `reason` `voice_origin_unknown` and the voice's id as `detail`, unless
+  `not_commercial` refuses it already. The app asks before it uses the voice, any other client asks its user, and
+  `voices.rename` `{"id","designed_by"}` stores `unknown` (a model made it: it stays refused) or `none` (the user's
+  recording: it is used). Over HTTP that is `POST /rpc`, over MCP `manage_voice` with the action `rename`. One answer
+  settles all that is not known about the voice at that moment: its sample, language clips, recordings, media pool and
+  trained model; what the engine knows stays. `designed_by_user` keeps what was settled, so another answer changes the
+  same things until a file is replaced. A voice without `origin_unknown` and without an earlier answer is `bad_request`.
+- Only the file's tag, sidecar and folder are read: a file whose tags another program removed counts as a recording.
+
 ## `voices.import` (existing recordings and model; no retraining)
 - `book` and `book_role` mark a voice Book made for a book; they are stored in `voice.json`, so the app lists such
   voices apart.
@@ -23,7 +59,10 @@ reference-clip part titles). `training_paused`: see [Pause and resume](04-record
 ## `voices.design` (a new voice from a description)
 - A take is kept in `<data>/design/<id>/` (`voice.wav`, `speech.wav` when HolosTTS read it, `take.json`); only the last
   40 are kept. `voices.import` with the take's `reference` as `reference_path` keeps it as a voice. A failed take
-  leaves no folder.
+  leaves no folder. `not_commercial` of a take says whether Commercial mode refuses a voice kept from it. `licence` is
+  the licence it was made under, `null` in Personal mode and for a take from before the field: a voice kept from a
+  VoxCPM2 take made in Personal mode can be used in Commercial mode, but the take's own files are refused there
+  (`personal_file`).
 - `text` has no length limit (OmniVoice reads a long one in pieces, one after another, in the voice of the first).
 - `loudness` is applied to the designed clip and to HolosTTS's reading. VoxCPM2 makes takes from about -30 to -42 LUFS
   on its own, OmniVoice about -24.
@@ -45,14 +84,18 @@ engine start. The `engine` version in the answer is not in the archive.
 - **Contents** (paths inside the voice folder): `voice.json`, `reference.wav` and `reference.omnivoice.json`, every
   `reference_<lang>.wav` and `reference_<lang>.omnivoice.json`, `rvc/model.pth` and `rvc/model.index`; each only when
   present except `voice.json` and `reference.wav`, a sidecar only while it is valid for its clip. Never the dataset
-  (`dataset/`), the media pool (`reference_media.wav`) or training checkpoints. `voice.json` is stored without `training_run` / `training_paused`.
+  (`dataset/`), the media pool (`reference_media.wav`) or training checkpoints. `voice.json` is stored without `training_run` / `training_paused`, and with
+  what only the recordings tell, which stay here: `recordings_designed_by` when one is not commercial, `dataset` in
+  `origin_unread` when the tags of one were not read.
 - **Format**: a zip, every member stored (no compression), dated 1980-01-01 00:00:00, mode 0644, Unix; the files in
   sorted order, then `manifest.json`: `{"format":"mimvox-voice","version":1,"id","name",
   "files":[{"path","bytes","sha256"}]}` (`files` as in the answer). `voice.json` and `manifest.json` are UTF-8 JSON
   with sorted keys, 2-space indent and a final newline.
 - **Hash rule**: the bundle's hash is the SHA-256 of the archive file. It depends only on the voice's content: the
   same voice files (same bytes) and voice id give the same archive, whatever the files' times or the engine version;
-  exporting a bundle imported under the same id gives it again. A new bundle `version` would change it.
+  exporting a bundle imported under the same id gives it again. A new bundle `version` would change it. One exception:
+  a voice from before `designed_by` that only its recordings show to be the user's own (no preset, no training, no
+  sample from media) is now exported with `"designed_by":"none"`, so its hash differs from one made before.
 
 **Import.** `bundle` is a path on the engine's machine (an upload's `<data>/api/uploads/...` path too). The archive is
 refused (`bad_request`, nothing created) when a member
@@ -178,7 +221,8 @@ ffmpeg, plus the speech worker's `separate_vocals` (Mel-Band RoFormer) when back
   `meta.json` `media.cands`; the best one is written to the target, its `.omnivoice.json` deleted, the conditioning
   cache dropped and (for `reference.wav`) `voices.warm` started.
 - The pool, `meta.json` `media` and the reference are installed together at the end; a cancelled or failed job changes
-  nothing. A new job replaces the previous pool. The dataset (training data) is never touched.
+  nothing, and a cancel that comes after that ends with `voices.media.done`. A new job replaces the previous pool. The
+  dataset (training data) is never touched.
 - `pct`: `decode` and `separate` share 0-85, file k of n taking its 1/n of it; `separate` is file k's middle 80 %,
   loading the model included. `music_reason` is also set when some files were separated before the worker failed. Each
   `meta.json` `media.files[]` entry has `music_removed` and `media.music_removed` counts the separated files. When

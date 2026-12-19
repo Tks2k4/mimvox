@@ -16,7 +16,7 @@ from typing import Any
 import numpy as np
 import soundfile as sf
 
-from . import aio, backends, config, dubmix, pathcheck, reflang, tts, watermark
+from . import aio, backends, config, dubmix, licence, pathcheck, reflang, tts, watermark
 from .backends import SynthParams, names
 from .backends.holos import HOLOS
 from .backends.omnivoice import OMNIVOICE
@@ -49,11 +49,12 @@ def _designer(model: Any, lang: str) -> backends.TtsBackend:
             return found[0]
         raise EngineError(
             "not_ready",
-            t("design.no_model_for_language", language=names.name(lang)),
+            backends.commercial_advice(lang, design=True)
+            or t("design.no_model_for_language", language=names.name(lang)),
         )
     backend = tts.named_model(model, lang)
     if not backend.designs:
-        labels = " or ".join(b.label for b in backends.all_backends() if b.designs)
+        labels = " or ".join(b.label for b in backends.all_backends() if b.designs and not b.blocked())
         raise EngineError("bad_request", t("design.model_cannot_design", model=backend.label, models=labels))
     return backend
 
@@ -100,7 +101,32 @@ def _read(take: Path) -> dict[str, Any] | None:
         return None
     d = take.name
     when = f"{d[0:4]}-{d[4:6]}-{d[6:8]} {d[9:11]}:{d[11:13]}:{d[13:15]}"
-    return {**meta, "id": d, "when": when, **{k: str(p) for k, p in paths.items()}}
+    return {
+        **meta,
+        "id": d,
+        "when": when,
+        **{k: str(p) for k, p in paths.items()},
+        "not_commercial": licence.not_commercial(meta.get("model")),
+        "licence": licence.read_label(meta.get("licence")),
+    }
+
+
+def designer(data: config.DataDir, path: Path) -> str | None:
+    """Blocking. The model that designed ``path``, a take's ``reference``; ``unknown`` for HolosTTS's reading of it.
+    None: the file itself has to tell."""
+    root = folder(data)
+    take = next((p for p in path.parents if pathcheck.same(p.parent, root)), None) if root.is_dir() else None
+    if take is None:
+        return None
+    try:
+        meta = json.loads((take / "take.json").read_text(encoding="utf-8"))
+        model, reference, exact = meta.get("model"), take / meta["reference"], meta.get("exact_stress")
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        return licence.UNKNOWN
+    if pathcheck.same(path, reference):
+        return model if isinstance(model, str) else licence.UNKNOWN
+    spoken = isinstance(meta.get("path"), str) and pathcheck.same(path, take / meta["path"])
+    return licence.UNKNOWN if exact and spoken else None
 
 
 def _save(take: Path, meta: dict[str, Any]) -> dict[str, Any]:
@@ -253,7 +279,6 @@ async def _make(
 ) -> dict[str, Any]:
     data = config.data_dir(ctx)
     take = await aio.run_io(_new_take, folder(data))
-    watermark.warm()
     try:
         # OmniVoice now and then makes only hiss (seen with whisper), VoxCPM2 a hum under the speech: such a take is
         # made again. Whisper checks only OmniVoice: beside VoxCPM2 it finds no room on a 12 GB card.
@@ -286,6 +311,7 @@ async def _make(
             "reference": designed.name,
             "duration_s": round(float(info.duration), 2),
             "model": backend.name,
+            "licence": licence.label(licence.number()) if licence.commercial() else None,
             "language": lang,
             "description": description,
             "text": text,

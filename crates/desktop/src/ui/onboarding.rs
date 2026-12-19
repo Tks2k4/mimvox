@@ -99,7 +99,7 @@ pub(crate) fn update_settings(f: impl FnOnce(&mut Value)) {
     }
 }
 
-fn settings_not_saved(e: &std::io::Error) -> String {
+pub(super) fn settings_not_saved(e: &std::io::Error) -> String {
     use std::io::ErrorKind::{QuotaExceeded, StorageFull};
     t(if matches!(e.kind(), StorageFull | QuotaExceeded) {
         "paths.settings_not_saved"
@@ -824,9 +824,7 @@ fn engine_card(p: &Palette, s: &AppState) -> El {
         card = card.child(rows);
         match d.backend.as_deref() {
             Some("cpu") => {
-                card = card
-                    .child(kit::notice(p, Tone::Warning, &t("onboarding.no_gpu")))
-                    .children(super::waitlist::teaser(s, *p, "setup", t("waitlist.offer")));
+                card = card.child(kit::notice(p, Tone::Warning, &t("onboarding.no_gpu")));
             }
             Some("mps") => card = card.child(kit::notice(p, Tone::Warning, &t("onboarding.mps"))),
             _ => {

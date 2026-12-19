@@ -3,7 +3,7 @@
     {
       "name": "audio.export",
       "summary": "Convert an audio file to another format",
-      "description": "Converts any readable audio file to format, by default next to the source with the new extension; an existing dest is replaced. Errors: bad_request (unknown format or quality, relative or folder dest, dest equal to the source, unreadable source), not_found, not_ready (ffmpeg or the encoder missing).",
+      "description": "Converts any readable audio file to format, by default next to the source with the new extension; an existing dest is replaced. Errors: bad_request (unknown format or quality, relative or folder dest, dest equal to the source, unreadable source), not_found, not_ready (ffmpeg or the encoder missing). In Commercial mode a source Mimvox made in Personal mode is bad_request with reason personal_file.",
       "job": false,
       "params": {
         "type": "object",
@@ -511,6 +511,13 @@
             ],
             "description": "The client's own name for the project"
           },
+          "licence": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The licence the book was started under, as in MVX-0427193; null in Personal mode. The book goes on only in the mode it was started in"
+          },
           "created": {
             "type": "number",
             "description": "Creation time (unix seconds)"
@@ -925,6 +932,13 @@
                   ],
                   "description": "The client's own name for the project"
                 },
+                "licence": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The licence the book was started under, as in MVX-0427193; null in Personal mode. The book goes on only in the mode it was started in"
+                },
                 "created": {
                   "type": "number",
                   "description": "Creation time (unix seconds)"
@@ -1073,7 +1087,7 @@
     {
       "name": "book.reread",
       "summary": "Mark book chapters to be read again",
-      "description": "Drops the listed chapters' files, timing, progress and the M4B so book.resume reads them again, optionally with other settings. not_found for a voice without a reference, busy while it is read or reread.",
+      "description": "Drops the listed chapters' files, timing, progress and the M4B so book.resume reads them again, optionally with other settings. not_found for a voice without a reference, busy while it is read or reread. bad_request with reason personal_book or commercial_book for a book started in the other mode, whose files stay. In Commercial mode a voice for non-commercial use is bad_request with reason personal_voice, and one whose origin is not known with reason voice_origin_unknown and its id as detail: answer with voices.rename and designed_by.",
       "job": false,
       "params": {
         "type": "object",
@@ -1267,6 +1281,13 @@
               "null"
             ],
             "description": "The client's own name for the project"
+          },
+          "licence": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The licence the book was started under, as in MVX-0427193; null in Personal mode. The book goes on only in the mode it was started in"
           },
           "created": {
             "type": "number",
@@ -1541,7 +1562,7 @@
     {
       "name": "book.add",
       "summary": "Add chapters to a book",
-      "description": "Adds the chapters the book lacks (by text), numbered in the files by number, and leaves it paused; book.resume reads them into its folder with its settings or the ones given here. bad_request when none is new, busy while it is read.",
+      "description": "Adds the chapters the book lacks (by text), numbered in the files by number, and leaves it paused; book.resume reads them into its folder with its settings or the ones given here. bad_request when none is new, busy while it is read. bad_request with reason personal_book or commercial_book for a book started in the other mode. In Commercial mode a voice for non-commercial use is bad_request with reason personal_voice, and one whose origin is not known with reason voice_origin_unknown and its id as detail: answer with voices.rename and designed_by.",
       "job": false,
       "params": {
         "type": "object",
@@ -1754,6 +1775,13 @@
               "null"
             ],
             "description": "The client's own name for the project"
+          },
+          "licence": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The licence the book was started under, as in MVX-0427193; null in Personal mode. The book goes on only in the mode it was started in"
           },
           "created": {
             "type": "number",
@@ -2028,7 +2056,7 @@
     {
       "name": "book.settings",
       "summary": "Change a book's settings",
-      "description": "Sets voice_id, voices, cast, m4b, read_titles or exact_stress for what the book reads from now on, also while it is read; an M4B ticked then is made when the reading ends.",
+      "description": "Sets voice_id, voices, cast, m4b, read_titles or exact_stress for what the book reads from now on, also while it is read; an M4B ticked then is made when the reading ends. In Commercial mode a voice for non-commercial use is bad_request with reason personal_voice, and one whose origin is not known with reason voice_origin_unknown and its id as detail: answer with voices.rename and designed_by.",
       "job": false,
       "events": [],
       "params": {
@@ -2095,7 +2123,7 @@
     {
       "name": "book.resume",
       "summary": "Resume a paused, failed or cancelled book",
-      "description": "Continues a paused, error, cancelled or new book from the next unfinished segment, with its settings or the ones given here. bad_request for a finished book, busy while a generation runs.",
+      "description": "Continues a paused, error, cancelled or new book from the next unfinished segment, with its settings or the ones given here. bad_request for a finished book, busy while a generation runs. A book started in the other mode is bad_request with reason personal_book or commercial_book. In Commercial mode a voice for non-commercial use is bad_request with reason personal_voice, and one whose origin is not known with reason voice_origin_unknown and its id as detail: answer with voices.rename and designed_by.",
       "job": true,
       "events": [
         "book.progress",
@@ -2248,7 +2276,7 @@
     {
       "name": "book.start",
       "summary": "Create a book project and start reading it",
-      "description": "Creates a book project and reads it in one engine job, one file per chapter. With an existing ref it continues or reports that project instead. Errors: not_found, not_ready, bad_request as tts.generate; busy while any generation runs.",
+      "description": "Creates a book project and reads it in one engine job, one file per chapter. With an existing ref it continues or reports that project instead. Errors: not_found, not_ready, bad_request as tts.generate; busy while any generation runs. A project with that ref started in the other mode is bad_request with reason personal_book or commercial_book, unless it is done. In Commercial mode a voice for non-commercial use is bad_request with reason personal_voice, and one whose origin is not known with reason voice_origin_unknown and its id as detail: answer with voices.rename and designed_by.",
       "job": true,
       "events": [
         "book.progress",
@@ -2465,6 +2493,13 @@
             ],
             "description": "The client's name for the project"
           },
+          "licence": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The licence the book was started under, as in MVX-0427193; null in Personal mode. The book goes on only in the mode it was started in"
+          },
           "existing": {
             "type": "boolean",
             "description": "True when a project with this ref already existed"
@@ -2547,7 +2582,7 @@
               "better_translation",
               "native_accent",
               "music_removal",
-             "omniasr",
+              "omniasr",
               "better_noise_removal",
               "ukrainian",
               "voxcpm",
@@ -3888,6 +3923,18 @@
               ]
             }
           },
+          "components_blocked": {
+            "type": "array",
+            "description": "Installed parts Commercial mode leaves out because their licences forbid commercial use; not in components or components_off",
+            "items": {
+              "type": "string",
+              "description": "Component",
+              "enum": [
+                "omnivoice",
+                "ukrainian"
+              ]
+            }
+          },
           "speech_models": {
             "type": "array",
             "description": "Installed voice-cloning models a request may name in model, OmniVoice first",
@@ -3977,6 +4024,107 @@
                 "design"
               ]
             }
+          },
+          "speech_models_blocked": {
+            "type": "array",
+            "description": "Installed voice-cloning models that only Commercial mode leaves out, as in speech_models with an empty auto; none can be named in model",
+            "items": {
+              "type": "object",
+              "description": "A voice-cloning model",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Model id",
+                  "enum": [
+                    "omnivoice",
+                    "voxcpm",
+                    "chatterbox",
+                    "zonos",
+                    "dots"
+                  ]
+                },
+                "name": {
+                  "type": "string",
+                  "description": "Display name"
+                },
+                "languages": {
+                  "type": "array",
+                  "description": "ISO 639-1 codes it speaks",
+                  "items": {
+                    "type": "string",
+                    "description": "ISO 639-1 code"
+                  }
+                },
+                "auto": {
+                  "type": "array",
+                  "description": "The languages auto takes it for, among the installed models",
+                  "items": {
+                    "type": "string",
+                    "description": "ISO 639-1 code"
+                  }
+                },
+                "quality": {
+                  "type": "object",
+                  "description": "How clearly it speaks each language, by our measurements: ISO 639-1 code to status; a language that was not measured is left out",
+                  "additionalProperties": {
+                    "type": "string",
+                    "description": "Status",
+                    "enum": [
+                      "good",
+                      "fair",
+                      "weak"
+                    ]
+                  }
+                },
+                "speed": {
+                  "type": "number",
+                  "description": "Seconds of speech made in one second of work on an RTX 4070; 0 when not measured"
+                },
+                "design": {
+                  "type": "boolean",
+                  "description": "It makes voices from a description (voices.design)"
+                },
+                "marks": {
+                  "type": "array",
+                  "description": "The speech marks it uses; the others are dropped from the text",
+                  "items": {
+                    "type": "string",
+                    "description": "A speech mark, written in the text in square brackets",
+                    "enum": [
+                      "laugh",
+                      "sigh",
+                      "oh",
+                      "ah",
+                      "hmm",
+                      "whisper",
+                      "shout",
+                      "sad",
+                      "happy",
+                      "angry",
+                      "slow",
+                      "fast"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "languages",
+                "design"
+              ]
+            }
+          },
+          "commercial": {
+            "type": "boolean",
+            "description": "The engine runs in Commercial mode"
+          },
+          "licence": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The licence of Commercial mode, as in MVX-0427193; null in Personal mode"
           }
         },
         "required": [
@@ -3988,7 +4136,11 @@
           "zero_shot_vc",
           "components",
           "components_off",
-          "speech_models"
+          "speech_models",
+          "components_blocked",
+          "speech_models_blocked",
+          "commercial",
+          "licence"
         ]
       }
     },
@@ -4319,6 +4471,20 @@
                   "type": "string",
                   "description": "Format of the saved file"
                 },
+                "licence": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The licence the result was made under, as in MVX-0427193, or several (MVX-0000011, MVX-0427193), from the sidecar; null in Personal mode, for a result whose speech is not Mimvox's and without a sidecar"
+                },
+                "ai_generated": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "Mimvox made its speech: from the sidecar, or true for a result from before sidecars, known by its name. True with licence null is a Personal result, which Commercial mode does not export. null for any other file without a sidecar"
+                },
                 "voice_id": {
                   "type": "string",
                   "description": "From the sidecar"
@@ -4370,7 +4536,9 @@
                 "path",
                 "path_play",
                 "duration_s",
-                "format"
+                "format",
+                "licence",
+                "ai_generated"
               ]
             },
             "description": "Saved results, newest first"
@@ -4716,7 +4884,7 @@
     {
       "name": "redub.dub",
       "summary": "Transcribe, translate and dub a file in one job",
-      "description": "Transcribes, translates to target_language and speaks the result in a voice at the original times, or stops after the translation for review (review true, ends with redub.transcript). Errors at start: bad_request, not_found, not_ready, busy.",
+      "description": "Transcribes, translates to target_language and speaks the result in a voice at the original times, or stops after the translation for review (review true, ends with redub.transcript). Errors at start: bad_request, not_found, not_ready, busy. In Commercial mode a source Mimvox made in Personal mode is bad_request with reason personal_file. In Commercial mode a voice for non-commercial use is bad_request with reason personal_voice, and one whose origin is not known with reason voice_origin_unknown and its id as detail: answer with voices.rename and designed_by.",
       "job": true,
       "events": [
         "redub.progress",
@@ -5043,7 +5211,7 @@
     {
       "name": "redub.render",
       "summary": "Convert, re-speak or subtitle a file",
-      "description": "convert runs the voice's RVC model over the source (trained voice only); respeak speaks the given segments at their times; subtitles burns the given segments into the picture (for a sound file a black one, or the images) with the original sound, no voice. Ends with redub.done or redub.error. Errors at start: bad_request, not_found, not_ready, busy.",
+      "description": "convert runs the voice's RVC model over the source (trained voice only); respeak speaks the given segments at their times; subtitles burns the given segments into the picture (for a sound file a black one, or the images) with the original sound, no voice. Ends with redub.done or redub.error. Errors at start: bad_request, not_found, not_ready, busy. In Commercial mode a source Mimvox made in Personal mode is bad_request with reason personal_file. In Commercial mode a voice for non-commercial use is bad_request with reason personal_voice, and one whose origin is not known with reason voice_origin_unknown and its id as detail: answer with voices.rename and designed_by.",
       "job": true,
       "events": [
         "redub.progress",
@@ -5865,7 +6033,7 @@
     {
       "name": "train.resume",
       "summary": "Resume a paused or interrupted training",
-      "description": "Hands the GPU over again and continues from the saved checkpoint epoch, answering {job} at once; progress comes as train.* events. Errors: not_found, bad_request (no paused run, or the recordings changed since the pause), not_ready, busy.",
+      "description": "Hands the GPU over again and continues from the saved checkpoint epoch, answering {job} at once; progress comes as train.* events. Errors: not_found, bad_request (no paused run, or the recordings changed since the pause), not_ready, busy. In Commercial mode a voice for non-commercial use is bad_request with reason personal_voice, and one whose origin is not known with reason voice_origin_unknown and its id as detail: answer with voices.rename and designed_by.",
       "job": true,
       "events": [
         "train.progress",
@@ -5901,7 +6069,7 @@
     {
       "name": "train.start",
       "summary": "Start training a voice model",
-      "description": "Starts an RVC training of the voice (needs at least 1 minute of dataset) and answers {job} at once; progress comes as train.* events. The speech models are handed over to training until it ends. Errors: bad_request, not_found, not_ready, busy (a training or generation is running), paused (a paused run exists and restart is not true).",
+      "description": "Starts an RVC training of the voice (needs at least 1 minute of dataset) and answers {job} at once; progress comes as train.* events. The speech models are handed over to training until it ends. Errors: bad_request, not_found, not_ready, busy (a training or generation is running), paused (a paused run exists and restart is not true). In Commercial mode a voice for non-commercial use is bad_request with reason personal_voice, and one whose origin is not known with reason voice_origin_unknown and its id as detail: answer with voices.rename and designed_by.",
       "job": true,
       "events": [
         "train.progress",
@@ -5974,7 +6142,7 @@
     {
       "name": "tts.generate",
       "summary": "Generate speech from text with a voice",
-      "description": "Cuts the text into segments and answers {job, segments, segment_chars} at once; audio arrives as tts.chunk events, then tts.done or tts.error. Only one generation at a time (busy). Errors: bad_request, not_found (voice or its reference.wav), not_ready (models not ready, or output_format cannot be written), busy, no_memory.",
+      "description": "Cuts the text into segments and answers {job, segments, segment_chars} at once; audio arrives as tts.chunk events, then tts.done or tts.error. Only one generation at a time (busy). Errors: bad_request, not_found (voice or its reference.wav), not_ready (models not ready, or output_format cannot be written), busy, no_memory. In Commercial mode a voice for non-commercial use is bad_request with reason personal_voice, and one whose origin is not known with reason voice_origin_unknown and its id as detail: answer with voices.rename and designed_by.",
       "job": true,
       "events": [
         "tts.chunk",
@@ -6294,7 +6462,7 @@
     {
       "name": "video.export",
       "summary": "Export a result as a video",
-      "description": "Starts a job that makes an MP4, MKV, WebM or MOV video of a result, or of several sound files joined in order (parts, such as a book's chapters, each with its own picture and subtitle lines): the audio over black or over pictures (evenly spaced, from given starts, or from each part's start), or the video of a Redub result copied, remuxed or re-encoded; subtitles from given segments, a segment file, the sidecar's recorded segments or estimated from its text can be drawn in. H.264 uses a hardware encoder when one works on this machine. Answers {job} at once and reports through video.* events; video.done tells where each part starts. Errors at start: bad_request (format, dest, subtitles, images, starts, parts, segments, a part with a picture), not_found (path, a part, a picture, a segment file or the sidecar), not_ready (no ffmpeg or no encoder for the format), busy (another video export runs).",
+      "description": "Starts a job that makes an MP4, MKV, WebM or MOV video of a result, or of several sound files joined in order (parts, such as a book's chapters, each with its own picture and subtitle lines): the audio over black or over pictures (evenly spaced, from given starts, or from each part's start), or the video of a Redub result copied, remuxed or re-encoded; subtitles from given segments, a segment file, the sidecar's recorded segments or estimated from its text can be drawn in. H.264 uses a hardware encoder when one works on this machine. Answers {job} at once and reports through video.* events; video.done tells where each part starts. Errors at start: bad_request (format, dest, subtitles, images, starts, parts, segments, a part with a picture), not_found (path, a part, a picture, a segment file or the sidecar), not_ready (no ffmpeg or no encoder for the format), busy (another video export runs). In Commercial mode a source Mimvox made in Personal mode is bad_request with reason personal_file.",
       "job": true,
       "events": [
         "video.progress",
@@ -6476,7 +6644,7 @@
     {
       "name": "subtitles.export",
       "summary": "Save timed lines as a subtitle file",
-      "description": "Writes SRT, WebVTT or SBV (YouTube's own format) to dest, in UTF-8, with the cues of a burned video: sentences of at most two lines of 42 characters, never overlapping. The lines come from segments, segments_path, or a result file's sidecar (its segments, else its text laid over the speech, as video.export does); an existing dest is replaced. Errors: bad_request (format, dest, segments, no lines or none with a length), not_found (path, segments_path or sidecar missing).",
+      "description": "Writes SRT, WebVTT or SBV (YouTube's own format) to dest, in UTF-8, with the cues of a burned video: sentences of at most two lines of 42 characters, never overlapping. The lines come from segments, segments_path, or a result file's sidecar (its segments, else its text laid over the speech, as video.export does); an existing dest is replaced. Errors: bad_request (format, dest, segments, no lines or none with a length), not_found (path, segments_path or sidecar missing). In Commercial mode a path Mimvox made in Personal mode, read for its lines, is bad_request with reason personal_file.",
       "job": false,
       "params": {
         "type": "object",
@@ -6589,6 +6757,71 @@
           "cues",
           "source",
           "size_bytes"
+        ]
+      }
+    },
+    {
+      "name": "watermark.read",
+      "summary": "Read whose licence made a file",
+      "description": "Starts a job that listens for the mark of Mimvox's speech, very small changes in loudness, in any audio or video the app can open, in both modes and beside speaking. Answers {job} at once and reports through watermark.* events. Every place of the file is read at its own speed; only when nothing is found, a minute at the start, the middle and the end is tried at other speeds (0.9 to 1.1, with and without a change of pitch). Two in three parts of 20 seconds of marked speech are found, nearly all of 40. Errors at start: bad_request (a path), not_found (path), busy (another file is being read). A file that is unreadable or has no audio (bad_request) and a missing ffmpeg (not_ready) come as watermark.error.",
+      "job": true,
+      "events": [
+        "watermark.progress",
+        "watermark.done",
+        "watermark.error"
+      ],
+      "params": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Absolute path of the audio or video"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "job": {
+            "type": "string",
+            "description": "Job id"
+          }
+        },
+        "required": [
+          "job"
+        ]
+      }
+    },
+    {
+      "name": "watermark.cancel",
+      "summary": "Stop reading a file's mark",
+      "description": "Stops the watermark.read job (without job: the one running); it ends with watermark.error code cancelled.",
+      "job": false,
+      "events": [
+        "watermark.error"
+      ],
+      "params": {
+        "type": "object",
+        "properties": {
+          "job": {
+            "type": "string",
+            "description": "Job id"
+          }
+        }
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "cancelled": {
+            "type": "boolean",
+            "description": "False when no such job runs"
+          }
+        },
+        "required": [
+          "cancelled"
         ]
       }
     },
@@ -6825,6 +7058,14 @@
                   "women",
                   null
                 ]
+              },
+              "not_commercial": {
+                "type": "boolean",
+                "description": "It is known to come from a model for non-commercial use only, or from speech Mimvox made without a licence: Commercial mode refuses it (reason personal_voice)"
+              },
+              "origin_unknown": {
+                "type": "boolean",
+                "description": "The engine does not know where the voice comes from: it is an older one, or the tags of one of its files could not be read. Commercial mode refuses it (reason voice_origin_unknown) until voices.rename with designed_by stores the user's answer"
               }
             },
             "required": [
@@ -7123,6 +7364,14 @@
                   "women",
                   null
                 ]
+              },
+              "not_commercial": {
+                "type": "boolean",
+                "description": "It is known to come from a model for non-commercial use only, or from speech Mimvox made without a licence: Commercial mode refuses it (reason personal_voice)"
+              },
+              "origin_unknown": {
+                "type": "boolean",
+                "description": "The engine does not know where the voice comes from: it is an older one, or the tags of one of its files could not be read. Commercial mode refuses it (reason voice_origin_unknown) until voices.rename with designed_by stores the user's answer"
               }
             },
             "required": [
@@ -7241,6 +7490,17 @@
               "null"
             ],
             "description": "Whisper heard the text in an OmniVoice take (else after 3 tries the last take is kept); null for VoxCPM2, not checked"
+          },
+          "not_commercial": {
+            "type": "boolean",
+            "description": "The take's model is for non-commercial use only: Commercial mode refuses a voice kept from it"
+          },
+          "licence": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The licence the take was made under, as in MVX-0427193; null in Personal mode and for an older take: Commercial mode then refuses to export or dub its files (reason personal_file)"
           }
         },
         "required": [
@@ -7254,7 +7514,9 @@
           "text",
           "exact_stress",
           "created",
-          "when"
+          "when",
+          "not_commercial",
+          "licence"
         ]
       }
     },
@@ -7350,6 +7612,17 @@
                     "null"
                   ],
                   "description": "Whisper heard the text in an OmniVoice take (else after 3 tries the last take is kept); null for VoxCPM2, not checked"
+                },
+                "not_commercial": {
+                  "type": "boolean",
+                  "description": "The take's model is for non-commercial use only: Commercial mode refuses a voice kept from it"
+                },
+                "licence": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The licence the take was made under, as in MVX-0427193; null in Personal mode and for an older take: Commercial mode then refuses to export or dub its files (reason personal_file)"
                 }
               },
               "required": [
@@ -7363,7 +7636,9 @@
                 "text",
                 "exact_stress",
                 "created",
-                "when"
+                "when",
+                "not_commercial",
+                "licence"
               ]
             }
           }
@@ -7453,6 +7728,17 @@
                     "null"
                   ],
                   "description": "Whisper heard the text in an OmniVoice take (else after 3 tries the last take is kept); null for VoxCPM2, not checked"
+                },
+                "not_commercial": {
+                  "type": "boolean",
+                  "description": "The take's model is for non-commercial use only: Commercial mode refuses a voice kept from it"
+                },
+                "licence": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The licence the take was made under, as in MVX-0427193; null in Personal mode and for an older take: Commercial mode then refuses to export or dub its files (reason personal_file)"
                 }
               },
               "required": [
@@ -7466,7 +7752,9 @@
                 "text",
                 "exact_stress",
                 "created",
-                "when"
+                "when",
+                "not_commercial",
+                "licence"
               ]
             }
           }
@@ -7614,6 +7902,14 @@
                     "women",
                     null
                   ]
+                },
+                "not_commercial": {
+                  "type": "boolean",
+                  "description": "It is known to come from a model for non-commercial use only, or from speech Mimvox made without a licence: Commercial mode refuses it (reason personal_voice)"
+                },
+                "origin_unknown": {
+                  "type": "boolean",
+                  "description": "The engine does not know where the voice comes from: it is an older one, or the tags of one of its files could not be read. Commercial mode refuses it (reason voice_origin_unknown) until voices.rename with designed_by stores the user's answer"
                 }
               },
               "required": [
@@ -7633,7 +7929,7 @@
     {
       "name": "voices.media_cancel",
       "summary": "Cancel a reference-from-media job",
-      "description": "Cancels the job; it ends with voices.media.error cancelled.",
+      "description": "Cancels the job; it ends with voices.media.error cancelled, or with voices.media.done when the clip was already in place.",
       "job": false,
       "events": [
         "voices.media.error"
@@ -8012,8 +8308,8 @@
     },
     {
       "name": "voices.rename",
-      "summary": "Rename a voice or change its language",
-      "description": "Renames a voice and/or changes its recording language; at least one of name and language is needed. not_found for an unknown id.",
+      "summary": "Rename a voice, change its language or say where it comes from",
+      "description": "Renames a voice, changes its recording language or a book voice's role, and stores the user's answer for a voice with origin_unknown; at least one of name, language, book_role and designed_by is needed. not_found for an unknown id; bad_request for designed_by when the engine knows where the voice comes from.",
       "job": false,
       "params": {
         "type": "object",
@@ -8038,6 +8334,14 @@
               "women"
             ],
             "description": "The role a book voice reads"
+          },
+          "designed_by": {
+            "type": "string",
+            "enum": [
+              "unknown",
+              "none"
+            ],
+            "description": "The answer for a voice with origin_unknown, which Commercial mode refuses until then: none when it is the user's own recording (Commercial mode then uses it), unknown when Mimvox's Design or other synthetic speech made it (it stays refused). An answer can be changed later"
           }
         },
         "required": [
@@ -8170,6 +8474,14 @@
                   "women",
                   null
                 ]
+              },
+              "not_commercial": {
+                "type": "boolean",
+                "description": "It is known to come from a model for non-commercial use only, or from speech Mimvox made without a licence: Commercial mode refuses it (reason personal_voice)"
+              },
+              "origin_unknown": {
+                "type": "boolean",
+                "description": "The engine does not know where the voice comes from: it is an older one, or the tags of one of its files could not be read. Commercial mode refuses it (reason voice_origin_unknown) until voices.rename with designed_by stores the user's answer"
               }
             },
             "required": [
@@ -8651,7 +8963,7 @@
     {
       "name": "job.error",
       "job": true,
-      "description": "Last resort: sent when a job crashes without reporting itself.",
+      "description": "Last resort: the end of a job of any kind that crashed, was cancelled (code cancelled) or returned without its own end event. Every job sends exactly one end event.",
       "data": {
         "type": "object",
         "properties": {
@@ -9723,7 +10035,7 @@
     {
       "name": "book.paused",
       "job": true,
-      "description": "Sent after book.pause stopped the job; data is the book summary.",
+      "description": "Sent after book.pause, or a cancel by the job's id through another method, stopped the job; data is the book summary.",
       "data": {
         "type": "object",
         "description": "Book summary",
@@ -10709,6 +11021,138 @@
       "name": "video.error",
       "job": true,
       "description": "Sent when a video.export job failed or was cancelled; no video is written.",
+      "data": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Error code, as in an error answer: cancelled, bad_request, not_found, busy, not_ready, no_memory or internal"
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable message"
+          },
+          "reason": {
+            "type": "string",
+            "description": "The cause as a word, where a client acts on it"
+          },
+          "detail": {
+            "type": "string",
+            "description": "Technical text: the exception, path or tool output"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ]
+      }
+    },
+    {
+      "name": "watermark.progress",
+      "job": true,
+      "description": "Progress of a watermark.read job.",
+      "data": {
+        "type": "object",
+        "properties": {
+          "stage": {
+            "type": "string",
+            "description": "read: listening to the whole file; search: trying other speeds",
+            "enum": [
+              "read",
+              "search"
+            ]
+          },
+          "pct": {
+            "type": "number",
+            "description": "Progress, never falling. Reading fills 0-50 and the search 50-90; a file read at another speed is read again (90-100). An estimate for a file that does not say its length",
+            "minimum": 0,
+            "maximum": 100
+          }
+        },
+        "required": [
+          "stage",
+          "pct"
+        ]
+      }
+    },
+    {
+      "name": "watermark.done",
+      "job": true,
+      "description": "What a watermark.read job found.",
+      "data": {
+        "type": "object",
+        "properties": {
+          "found": {
+            "type": "boolean",
+            "description": "Mimvox made speech in this file: its mark was heard, or the file carries the app's tag. Through the tag alone (readable false) it proves nothing: anyone can write one"
+          },
+          "readable": {
+            "type": "boolean",
+            "description": "The mark was heard, so licence and marks say what it names. False with found: only the tag says Mimvox"
+          },
+          "licence": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The licence the sound at marks names, MVX-0427193; other parts may be unread or made by others. Null when no mark was heard, when the mark says no licence (Personal mode), or when marks differ: then marks has them all"
+          },
+          "tag": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The licence the file's own tag names, or several (MVX-0000011, MVX-0427193), or null. Anyone can write or remove a tag, so it proves nothing"
+          },
+          "marks": {
+            "type": "array",
+            "description": "Every licence heard and where, in order",
+            "items": {
+              "type": "object",
+              "description": "A part of the file",
+              "properties": {
+                "licence": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The licence, or null for speech made in Personal mode"
+                },
+                "start": {
+                  "type": "number",
+                  "description": "Seconds, mostly right to 6"
+                },
+                "end": {
+                  "type": "number",
+                  "description": "Seconds, mostly right to 6"
+                }
+              },
+              "required": [
+                "licence",
+                "start",
+                "end"
+              ]
+            }
+          },
+          "seconds": {
+            "type": "number",
+            "description": "Length of the file, measured"
+          }
+        },
+        "required": [
+          "found",
+          "readable",
+          "licence",
+          "tag",
+          "marks",
+          "seconds"
+        ]
+      }
+    },
+    {
+      "name": "watermark.error",
+      "job": true,
+      "description": "Sent when a watermark.read job failed or was cancelled.",
       "data": {
         "type": "object",
         "properties": {

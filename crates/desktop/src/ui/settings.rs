@@ -13,19 +13,23 @@ use serde_json::{Value, json};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     Modules,
+    Licence,
+    Check,
     Data,
     Api,
 }
 
-const ALL: [Section; 3] = [Section::Modules, Section::Data, Section::Api];
+const ALL: [Section; 5] = [Section::Modules, Section::Licence, Section::Check, Section::Data, Section::Api];
 
 /// settings.json key of the section left open.
 const SAVED_KEY: &str = "settings_section";
 
 impl Section {
-    fn key(self) -> &'static str {
+    pub(super) fn key(self) -> &'static str {
         match self {
             Section::Modules => "settings-modules",
+            Section::Licence => "settings-licence",
+            Section::Check => "settings-check",
             Section::Data => "settings-data",
             Section::Api => "settings-api",
         }
@@ -34,6 +38,8 @@ impl Section {
     fn name(self) -> &'static str {
         match self {
             Section::Modules => "modules",
+            Section::Licence => "licence",
+            Section::Check => "check",
             Section::Data => "data",
             Section::Api => "api",
         }
@@ -59,7 +65,7 @@ pub struct SettingsState {
     /// The section the person left open; Settings opens on it.
     pub last: Option<Section>,
     last_read: bool,
-    last_dirty: bool,
+    pub(super) last_dirty: bool,
 }
 
 impl Default for SettingsState {
@@ -107,11 +113,15 @@ fn show(s: &mut AppState, which: Option<Section>) {
     s.settings.open = true;
     s.settings.fold = which;
     super::modules::reset(s);
+    super::licence::reset(s);
     super::relocate::measure_free(s);
 }
 
 fn toggle(s: &mut AppState, which: Section) {
-    let fold = if s.settings.fold == Some(which) { None } else { Some(which) };
+    unfold(s, (s.settings.fold != Some(which)).then_some(which));
+}
+
+pub(super) fn unfold(s: &mut AppState, fold: Option<Section>) {
     s.settings.fold = fold;
     s.settings.last = fold;
     s.settings.last_dirty = true;
@@ -135,6 +145,8 @@ pub fn settle(s: &mut AppState) -> bool {
 fn close(s: &mut AppState) {
     s.settings.open = false;
     super::modules::reset(s);
+    super::licence::reset(s);
+    super::check::closed(s);
     s.api.confirm_new_token = false;
     s.api.token_shown = false;
 }
@@ -179,6 +191,14 @@ pub fn overlay(s: &AppState, p: &Palette) -> Option<El> {
         .scroll(ScrollSpec { stick_bottom: false })
         .scroll_edge_fade(12.0)
         .child(fold(Section::Modules, &t("settings.modules"), super::modules::summary(s), super::modules::section))
+        .children(super::licence::available(s).then(|| {
+            fold(Section::Licence, &t("licence.section"), super::licence::summary(s), super::licence::section)
+        }))
+        .child(super::check::drops(
+            s,
+            p,
+            fold(Section::Check, &t("check.title"), super::check::summary(s), super::check::section),
+        ))
         .child(fold(Section::Data, &t("settings.data"), super::relocate::summary(s), |s, p| {
             super::relocate::section(s, &p)
         }))
@@ -532,15 +552,16 @@ fn token_block(s: &AppState, p: Palette) -> El {
     c
 }
 
+pub(super) fn point(p: Palette, said: &str) -> El {
+    row()
+        .w_full()
+        .gap(10.0)
+        .items_start()
+        .child(el().size(5.0, 5.0).radius(2.5).fill(p.text_dim).mt(7.0))
+        .child(text(said.to_owned()).font(ty::BODY).color(p.text).wrap().grow(1.0).min_w(0.0))
+}
+
 fn notice(p: Palette) -> El {
-    let point = |t: &str| {
-        row()
-            .w_full()
-            .gap(10.0)
-            .items_start()
-            .child(el().size(5.0, 5.0).radius(2.5).fill(p.text_dim).mt(7.0))
-            .child(text(t.to_owned()).font(ty::BODY).color(p.text).wrap().grow(1.0).min_w(0.0))
-    };
     let card = col()
         .key("api-notice")
         .role("dialog")
@@ -554,9 +575,9 @@ fn notice(p: Palette) -> El {
         .shadow(18.0, 50.0, p.shadow)
         .on_press(|_: &mut AppState| {})
         .child(text(t("api.notice_title")).font(ty::TITLE).color(p.text))
-        .child(point(&t("api.notice_own")))
-        .child(point(&t("api.notice_license")))
-        .child(point(&t("api.notice_reach")))
+        .child(point(p, &t("api.notice_own")))
+        .child(point(p, &t("api.notice_license")))
+        .child(point(p, &t("api.notice_reach")))
         .child(
             row()
                 .w_full()
@@ -685,7 +706,17 @@ fn modules_demo(s: &mut AppState) {
     s.settings.fold = Some(Section::Modules);
 }
 
-fn scene_modules(s: &mut AppState) {
+pub(super) fn scene_licence(s: &mut AppState) {
+    demo(s);
+    s.settings.fold = Some(Section::Licence);
+}
+
+pub(super) fn scene_check(s: &mut AppState) {
+    demo(s);
+    s.settings.fold = Some(Section::Check);
+}
+
+pub(super) fn scene_modules(s: &mut AppState) {
     modules_demo(s);
 }
 
@@ -766,7 +797,7 @@ mod tests {
 
     #[test]
     fn the_remembered_section_survives_a_restart_through_settings_json() {
-        for fold in [Some(Section::Modules), Some(Section::Data), Some(Section::Api), None] {
+        for fold in ALL.map(Some).into_iter().chain([None]) {
             let saved = json!({ SAVED_KEY: to_saved(fold) });
             let text = serde_json::to_string(&saved).unwrap();
             let read: Value = serde_json::from_str(&text).unwrap();

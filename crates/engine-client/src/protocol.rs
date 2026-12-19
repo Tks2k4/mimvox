@@ -20,6 +20,14 @@ mod de {
         Ok(Option::<u32>::deserialize(d)?.unwrap_or(0))
     }
 
+    /// A value of another kind is as good as none.
+    pub fn string_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+        Ok(match Value::deserialize(d)? {
+            Value::String(s) => Some(s),
+            _ => None,
+        })
+    }
+
     /// Timestamps arrive as a string, a number or null.
     pub fn string_or_number<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
         Ok(match Value::deserialize(d)? {
@@ -218,9 +226,20 @@ pub struct Hello {
     /// Installed but turned off.
     #[serde(default)]
     pub components_off: Vec<String>,
+    /// Installed but left out in Commercial mode: their licences forbid commercial use.
+    #[serde(default)]
+    pub components_blocked: Vec<String>,
     /// The installed voice-cloning models, OmniVoice first.
     #[serde(default)]
     pub speech_models: Vec<SpeechModel>,
+    /// Those that only Commercial mode leaves out.
+    #[serde(default)]
+    pub speech_models_blocked: Vec<SpeechModel>,
+    #[serde(default)]
+    pub commercial: bool,
+    /// The licence of Commercial mode, as in `MVX-0427193`.
+    #[serde(default)]
+    pub licence: Option<String>,
     /// The `ready` data exactly as the engine sent it.
     #[serde(skip)]
     pub raw: Value,
@@ -245,6 +264,12 @@ pub struct Voice {
     pub trained_epochs: Option<u32>,
     #[serde(default)]
     pub training_paused: Option<PausedTraining>,
+    /// Known to come from a non-commercial model or a Personal result: refused in Commercial mode.
+    #[serde(default)]
+    pub not_commercial: bool,
+    /// Nothing says where the voice came from; `voices.rename` with `designed_by` stores the user's answer.
+    #[serde(default)]
+    pub origin_unknown: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -815,6 +840,23 @@ pub enum EngineEvent {
         job: Option<String>,
         error: EngineError,
     },
+    WatermarkProgress {
+        job: Option<String>,
+        progress: WatermarkProgress,
+    },
+    WatermarkDone {
+        job: Option<String>,
+        done: WatermarkDone,
+    },
+    WatermarkError {
+        job: Option<String>,
+        error: EngineError,
+    },
+    /// The end of a job of any kind that did not say it itself.
+    JobError {
+        job: Option<String>,
+        error: EngineError,
+    },
     /// Unknown event or a payload that did not match the protocol (kept raw).
     Other(Event),
 }
@@ -836,7 +878,11 @@ impl EngineEvent {
             | Self::RedubError { job, .. }
             | Self::VideoProgress { job, .. }
             | Self::VideoDone { job, .. }
-            | Self::VideoError { job, .. } => job.as_deref(),
+            | Self::VideoError { job, .. }
+            | Self::WatermarkProgress { job, .. }
+            | Self::WatermarkDone { job, .. }
+            | Self::WatermarkError { job, .. }
+            | Self::JobError { job, .. } => job.as_deref(),
             Self::VoiceWarm(_) => None,
             Self::Other(e) => e.job.as_deref(),
         }
@@ -866,6 +912,10 @@ impl Event {
             "video.progress" => data(self).map(|progress| EngineEvent::VideoProgress { job, progress }),
             "video.done" => data(self).map(|done| EngineEvent::VideoDone { job, done }),
             "video.error" => data(self).map(|error| EngineEvent::VideoError { job, error }),
+            "watermark.progress" => data(self).map(|progress| EngineEvent::WatermarkProgress { job, progress }),
+            "watermark.done" => data(self).map(|done| EngineEvent::WatermarkDone { job, done }),
+            "watermark.error" => data(self).map(|error| EngineEvent::WatermarkError { job, error }),
+            "job.error" => data(self).map(|error| EngineEvent::JobError { job, error }),
             _ => None,
         };
         typed.unwrap_or_else(|| EngineEvent::Other(self.clone()))
@@ -967,7 +1017,8 @@ impl Quality {
 }
 
 /// Speaker for `accent: "native-us"` (needs a trained voice); `Auto` lets the engine pick by the voice's pitch.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum NativeVoice {
     #[default]
     Auto,
@@ -1285,6 +1336,47 @@ pub fn video_cancel(job: &str) -> Request {
     ("video.cancel", json!({ "job": job }))
 }
 
+/// `stage` is `read` or `search` (other speeds); `pct` is 0-100 and never falls.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct WatermarkProgress {
+    #[serde(default)]
+    pub stage: String,
+    #[serde(default, deserialize_with = "de::f32_or_zero")]
+    pub pct: f32,
+}
+
+/// A part of the file; `licence` is null for speech made in Personal mode, and an error when it is missing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mark {
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub licence: Option<String>,
+    pub start: f32,
+    pub end: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WatermarkDone {
+    pub found: bool,
+    /// False with `found`: only the file's tag says Mimvox.
+    pub readable: bool,
+    #[serde(default, deserialize_with = "de::string_or_none")]
+    pub licence: Option<String>,
+    /// What the file's comment names. Anybody can write one, so it proves nothing.
+    #[serde(default, deserialize_with = "de::string_or_none")]
+    pub tag: Option<String>,
+    pub marks: Vec<Mark>,
+    #[serde(default, deserialize_with = "de::f32_or_zero")]
+    pub seconds: f32,
+}
+
+pub fn watermark_read(path: &std::path::Path) -> Request {
+    ("watermark.read", json!({ "path": path }))
+}
+
+pub fn watermark_cancel(job: &str) -> Request {
+    ("watermark.cancel", json!({ "job": job }))
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct TextChapter {
     #[serde(default)]
@@ -1423,6 +1515,9 @@ pub struct BookSummary {
     pub output_format: Option<String>,
     #[serde(default, deserialize_with = "de::u32_or_zero")]
     pub words: u32,
+    /// The licence it is read under (`MVX-0427193`); `None`: Personal mode.
+    #[serde(default)]
+    pub licence: Option<String>,
     #[serde(default)]
     pub error: Option<EngineError>,
     #[serde(flatten)]
@@ -1710,6 +1805,19 @@ pub struct OutputEntry {
     /// Redub: the language a dub was spoken in.
     #[serde(default)]
     pub to: Option<String>,
+    /// The licence it was made under (`MVX-0427193`).
+    #[serde(default)]
+    pub licence: Option<String>,
+    /// `None` for a file that is not a result of Mimvox.
+    #[serde(default)]
+    pub ai_generated: Option<bool>,
+}
+
+impl OutputEntry {
+    /// Speech made in Personal mode, which Commercial mode does not export.
+    pub fn personal(&self) -> bool {
+        self.ai_generated == Some(true) && self.licence.is_none()
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -1732,4 +1840,49 @@ pub fn outputs_list(kind: &str, limit: u32, before: Option<f64>) -> Request {
 /// Answers `{path, path_play}`.
 pub fn outputs_play(path: &crate::path::FullPath) -> Request {
     ("outputs.play", json!({ "path": path }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(name: &str, data: Value) -> EngineEvent {
+        Event { event: name.into(), job: Some("job-7".into()), data }.parse()
+    }
+
+    #[test]
+    fn the_events_of_a_check_are_typed() {
+        let progress = event("watermark.progress", json!({ "stage": "search", "pct": 63 }));
+        assert_eq!(progress.job(), Some("job-7"));
+        let EngineEvent::WatermarkProgress { progress, .. } = progress else { panic!("{progress:?}") };
+        assert_eq!((progress.stage.as_str(), progress.pct), ("search", 63.0));
+
+        let marks =
+            json!([{ "licence": "MVX-0427193", "start": 0, "end": 61.5 }, { "licence": null, "start": 70, "end": 90 }]);
+        let data =
+            json!({ "found": true, "readable": true, "licence": null, "tag": null, "marks": marks, "seconds": 90.2 });
+        let done = event("watermark.done", data);
+        assert_eq!(done.job(), Some("job-7"));
+        let EngineEvent::WatermarkDone { done, .. } = done else { panic!("{done:?}") };
+        assert!(done.found && done.readable && done.licence.is_none() && done.tag.is_none());
+        assert_eq!(done.marks[0], Mark { licence: Some("MVX-0427193".into()), start: 0.0, end: 61.5 });
+        assert_eq!((done.marks[1].licence.as_deref(), done.seconds), (None, 90.2));
+
+        let error = event("watermark.error", json!({ "code": "cancelled", "message": "Stopped." }));
+        assert_eq!(error.job(), Some("job-7"));
+        assert!(matches!(error, EngineEvent::WatermarkError { error, .. } if error.code == "cancelled"));
+    }
+
+    #[test]
+    fn an_unknown_tag_does_not_lose_the_answer() {
+        for tag in [json!(["MVX-0427193", "MVX-0531206"]), json!(true), json!(7)] {
+            let done = event("watermark.done", json!({ "found": true, "readable": false, "tag": tag, "marks": [] }));
+            let EngineEvent::WatermarkDone { done, .. } = done else { panic!("{done:?}") };
+            assert_eq!(done.tag, None);
+        }
+        let unread = event("watermark.done", json!({ "found": true, "marks": [] }));
+        assert!(matches!(unread, EngineEvent::Other(_)), "an answer that leaves out what it found is not one");
+        let bare = json!({ "found": true, "readable": true, "marks": [{ "start": 0, "end": 60 }] });
+        assert!(matches!(event("watermark.done", bare), EngineEvent::Other(_)), "no licence field is not Personal");
+    }
 }

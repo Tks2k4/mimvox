@@ -4,6 +4,27 @@
 
 * **Dica de acento tônico para o russo:** com o russo escolhido em **Estilo** > **Idioma**, Falar e Livro mostram como
   marcar o acento de uma palavra: um + antes da vogal tônica, como em м+ука.
+* **Uma marca própria do Mimvox no som:** a fala gerada agora leva mudanças muito pequenas de volume em vez da marca
+  d'água Perth da Resemble AI, para que o Mimvox possa reconhecer a própria fala. A fala do Chatterbox continua levando
+  também a Perth.
+* **Verificar um arquivo:** **Configurações** > **Verificar um arquivo** procura essa marca no som de um arquivo de
+  áudio ou vídeo e diz onde ela foi ouvida. Funciona sem internet. Arquivos feitos com a versão 0.12.3 ou anterior não
+  têm uma marca que possa ser lida.
+* **Uma licença para uso comercial:** o novo seletor **Pessoal** / **Comercial**, no alto da janela, permite vender o
+  que você cria, com uma licença comprada uma única vez: [licença comercial](https://hevlich.com/mimvox/commercial). O
+  modo comercial esmaece o OmniVoice, as vozes inventadas com ele em “Design” e o acento tônico ucraniano exato, e
+  coloca o número da sua licença na fala que você cria nesse modo. O modo pessoal continua gratuito. O modo comercial
+  precisa de um modelo de voz que permita o uso comercial, por exemplo o ZONOS3-Mini (2,7 GB): instale um antes se você
+  só tem o OmniVoice.
+* **A licença comercial com o `mimvox-server`:** `mimvox-server licence` carrega uma licença, escolhe o modo e mostra o
+  estado. Com o modo comercial escolhido, o servidor não inicia sem uma licença válida.
+* **Um pequeno cartão sobre a licença:** sem licença, o aplicativo o mostra no canto no máximo uma vez por dia, de 5 a
+  10 minutos após o início e nunca enquanto trabalha. **Não mostrar novamente** o oculta de vez.
+
+### Mudanças importantes
+
+* **Versões anteriores:** a janela de atualizações não oferece mais versões anteriores a esta. Elas não conhecem os
+  modos Pessoal e Comercial nem a licença. Continuam na [página de versões](https://github.com/tarpetos/mimvox/releases).
 
 ## 0.12.3
 

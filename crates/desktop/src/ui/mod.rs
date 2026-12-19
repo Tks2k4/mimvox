@@ -1,6 +1,7 @@
 pub mod api;
 pub mod book;
 pub mod caption;
+pub mod check;
 pub mod components;
 pub mod design;
 pub mod errors;
@@ -15,11 +16,13 @@ mod installing_tests;
 pub mod lang;
 #[cfg(test)]
 mod language_tests;
+pub mod licence;
 /// Rendering every scene starves a test that counts frames on a 4-core CI runner.
 #[cfg(test)]
 pub(crate) static CPU_HEAVY: std::sync::RwLock<()> = std::sync::RwLock::new(());
 pub mod marks;
 pub mod modules;
+pub mod offer;
 pub mod onboarding;
 pub mod photos;
 pub mod playbar;
@@ -45,7 +48,6 @@ pub mod update;
 pub mod video;
 pub mod voiceimport;
 pub mod voices;
-pub mod waitlist;
 pub mod winplace;
 
 use crate::state::AppState;
@@ -146,6 +148,9 @@ pub fn all_scenes() -> &'static [Scene] {
         all.extend_from_slice(update::scenes());
         all.extend_from_slice(settings::scenes());
         all.extend_from_slice(design::scenes());
+        all.extend_from_slice(licence::scenes());
+        all.extend_from_slice(check::scenes());
+        all.extend_from_slice(offer::scenes());
         all
     })
 }

@@ -18,7 +18,7 @@ from typing import Any
 
 import numpy as np
 
-from . import aio, book, config, media, pathcheck, results
+from . import aio, book, config, licence, media, pathcheck, results
 from .i18n import t, tn
 from .redub import langs, subtitles, video
 from .registry import Context, EngineError, failure, method
@@ -114,7 +114,7 @@ class Request:
     audio_codec: str
     parts: tuple[Part, ...] = ()
     fade: bool = False
-    ai_generated: bool = False
+    ai_generated: bool | str = False
 
     @property
     def pieces(self) -> tuple[Part, ...]:
@@ -316,7 +316,7 @@ def _audio_args(audio: Encoder | None) -> list[str]:
     return ["-c:a", audio[0], *audio[1], "-ar", str(video.VIDEO_AUDIO_SR)]
 
 
-def _tail_args(fmt: str, part: Path, ai_generated: bool) -> list[str | Path]:
+def _tail_args(fmt: str, part: Path, ai_generated: bool | str) -> list[str | Path]:
     fast = ["-movflags", "+faststart"] if fmt in _FASTSTART else []
     return ["-map_metadata", "-1", *media.ai_tag_args(ai_generated), *fast, "-progress", "pipe:1", "-nostats", part]
 
@@ -343,7 +343,7 @@ def slideshow_command(
     audio: Encoder | None,
     duration: float,
     ass: Path | None = None,
-    ai_generated: bool = False,
+    ai_generated: bool | str = False,
 ) -> list[str | Path]:
     """``audio`` None copies the source's sound; a list of parts is joined (and needs ``audio``)."""
     chain = (f"subtitles=filename={subtitles.filter_path(ass)}," if ass else "") + media.encoder_format(picture[0])
@@ -382,7 +382,9 @@ def slideshow_command(
     ]
 
 
-def remux_command(exe: str | Path, source: Path, part: Path, fmt: str, ai_generated: bool = False) -> list[str | Path]:
+def remux_command(
+    exe: str | Path, source: Path, part: Path, fmt: str, ai_generated: bool | str = False
+) -> list[str | Path]:
     streams = ["-map", "0:V:0", "-map", "0:a:0?", "-c", "copy"]
     return [exe, "-nostdin", "-v", "error", "-y", "-i", source, *streams, *_tail_args(fmt, part, ai_generated)]
 
@@ -395,7 +397,7 @@ def reencode_command(
     picture: Encoder,
     audio: Encoder | None,
     ass: Path | None = None,
-    ai_generated: bool = False,
+    ai_generated: bool | str = False,
 ) -> list[str | Path]:
     burn = f"{media.caption_fps(source)}subtitles=filename={subtitles.filter_path(ass)}," if ass else ""
     graph = f"[0:V:0]scale=trunc(iw/2)*2:trunc(ih/2)*2,{burn}{media.encoder_format(picture[0])}[v]"
@@ -692,6 +694,8 @@ def request(params: dict[str, Any]) -> Request:
             if params.get(key) not in (None, ""):
                 raise EngineError("bad_request", f"with 'parts', '{key}' goes into each part")
     path = None if joined is not None else media._check_file(params.get("path"))
+    if path is not None:
+        licence.check_file(path)
     out = _dest(params, fmt)
     subs = params.get("subtitles")
     position = None
@@ -702,6 +706,7 @@ def request(params: dict[str, Any]) -> Request:
     images, starts = parse_images(params.get("images"), from_zero=joined is None)
     if path is None:
         parts = parse_parts(joined)
+        licence.check_file(*(p.path for p in parts))
         if any(pathcheck.same(out, p.path) for p in parts):
             raise EngineError("bad_request", "'dest' must differ from the source files")
         media.require_ffmpeg()
@@ -722,7 +727,7 @@ def request(params: dict[str, Any]) -> Request:
             "",
             tuple(parts),
             transitions(params),
-            any(media.is_ai_generated(p.path) for p in parts),
+            media.joined_tag(p.path for p in parts) or False,
         )
     if pathcheck.same(out, path):
         raise EngineError("bad_request", "'dest' must differ from the source file")
@@ -754,7 +759,7 @@ def request(params: dict[str, Any]) -> Request:
         str(info["codec"]),
         (part,),
         transitions(params),
-        media.is_ai_generated(path),
+        media.ai_comment(path) or False,
     )
 
 
@@ -894,10 +899,15 @@ async def _slideshow(req: Request, work: Path, part: Path, subs: Subs, ass: Path
     await _write(command, pictures, part, req.dest, req.duration, progress)
 
 
+def _copy_keeps_tag(req: Request) -> bool:
+    """A file whose tag is known only from its sidecar must be written again to carry it."""
+    return not req.ai_generated or media.own_tag(req.path) == req.ai_generated
+
+
 async def _from_video(req: Request, part: Path, ass: Path | None, progress: Progress) -> bool:
     """True when the file was copied as it is."""
     exe = media.require_ffmpeg()
-    if ass is None and _container(req.path) == req.fmt:
+    if ass is None and _container(req.path) == req.fmt and await aio.run_io(_copy_keeps_tag, req):
         await aio.run_io(shutil.copyfile, req.path, part)
         await aio.run_io(_keep, part, req.dest)
         return True
@@ -1031,6 +1041,7 @@ def save_subtitles(params: dict[str, Any]) -> dict[str, Any]:
         if params.get("path") in (None, ""):
             raise EngineError("bad_request", "give 'segments', 'segments_path' or 'path'")
         path = media._check_file(params.get("path"))
+        licence.check_file(path)
         sidecar = _sidecar(params)
         duration = float(media.probe(path)["duration_s"])
         lines, source, _ = part_lines(Part(path, 0.0, duration), sidecar)

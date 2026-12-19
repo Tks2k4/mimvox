@@ -3,9 +3,12 @@
 ## Process
 
 ```
-<python> -m mimvox_engine serve --runtime <runtime.toml> --data-dir <data dir>
+<python> -m mimvox_engine serve --runtime <runtime.toml> --data-dir <data dir> [--commercial <number>]
 ```
 
+- `--commercial` starts [Commercial mode](#commercial-mode) with the number of its licence, 1 to 1,048,575; without it
+  the engine runs in Personal mode. Any other number ends `serve` with exit code 2 and a sentence on stderr, before
+  `ready`.
 - `<python>` is the engine virtualenv interpreter named in `runtime.toml` (`[python] engine`), with
   `PYTHONPATH=<repo or bundle>/engine/src`. The reading presets are found by walking up from the engine sources to the
   first folder that has `presets/<lang>/*.md` (or a legacy flat `presets/*.md`, read as English): `<repo>/presets` in
@@ -99,8 +102,13 @@ and the request runs again. After a kill nothing else is decided until the stopp
 normal again, or for 2 s, time for the engine to release the idle models (the level stayed at "warning" 2.6 s while
 they held the memory); growth then counts from Mimvox's size at that moment.
 Pressure that other programs cause while Mimvox does not grow stops nothing. The graphics
-card shares the RAM, so an MPS out-of-memory error says "not enough free RAM" too. As a last resort a job that crashes without reporting itself emits
-`job.error`.
+card shares the RAM, so an MPS out-of-memory error says "not enough free RAM" too.
+
+Every job ends with exactly one end event, whatever ends it: `*.done` (`book.cast_done`), `redub.transcript`, `*.error`
+(`book.cast_error`) or `*.paused`. A `*.cancel` method takes the id of any job, and the job ends with its own event. A
+job that crashed, was cancelled or returned without saying so itself gets `job.error`: a client takes it, by its `job`,
+as the `*.error` of whatever job it runs (`cancelled` after a cancel). Only a closing engine ends jobs without an event,
+and its exit ends them all.
 
 `message` is one plain sentence for a person, with no exception names, file paths or tool output. Those go in the
 optional `detail` (on errors and on every `*.error` event), which the HTTP API and MCP pass on and the app only logs.
@@ -110,7 +118,10 @@ in the language set with [`engine.language`](#enginelanguage), English until the
 never change. A client that acts on the cause reads `reason`, never the words: `not_ready` with `loading` (a model is
 still loading) or `paused` (a voice trains), and `busy` from the one generation slot with `generation` (a generation
 or Redub job), `book` (a book is being read), `cast` (the speakers of a book are being found) or `design` (Design is
-making a voice). Other errors have no `reason`.
+making a voice). In [Commercial mode](#commercial-mode) `bad_request` has `commercial` (the named model is for
+non-commercial use only), `personal_voice` (the voice is), `voice_origin_unknown` (nobody has said where the voice comes
+from; `detail` is its id), `personal_book` (the book was started in Personal mode) or `personal_file` (Mimvox made the
+file in Personal mode); in Personal mode it has `commercial_book`. Other errors have no `reason`.
 
 Paths in requests are checked with the operating system before they are used. A file to read must be one the system
 opens as a file on a disk: not a folder, a device or a pipe (`not_found` with the method's own sentence when nothing is
@@ -162,6 +173,34 @@ fits.
 - Parts the user turned off are in `<data>/components.json`, `{"off":[...]}`. They are left out of `components`,
   `translators` and `zero_shot_vc`, and the engine does not use them: no HolosTTS, no voice converter, no RVC worker, no
   translator, no music removal.
+- `commercial` and `licence` (`"MVX-0427193"`, `null` in Personal mode) say the mode, `components_blocked` and
+  `speech_models_blocked` what it leaves out. A blocked part is in `components_blocked` only, also when the user turned
+  it off too. `speech_models_blocked` has the entries `speech_models` has in Personal mode, with an empty `auto`; a
+  model the user turned off is in neither.
+
+## Commercial mode
+The engine refuses every part whose own licence forbids commercial use (`licence.BLOCKED`: `omnivoice`, and `ukrainian`,
+which is HolosTTS). The mode lasts as long as the process and changes nothing in `components.json`.
+
+- `auto` never takes a blocked model, and none is loaded at start, warmed up or used when another model fails.
+- A request that names one is `bad_request` with `reason` `commercial`, also `text.stress`. Ukrainian stress is left out
+  of the text preparation of every model.
+- When no installed model may speak the language, `message` names one that can be installed and used.
+- Whisper in the OmniVoice install still hears clips, and Chatterbox's voice converter still runs there: the OmniVoice
+  model is not loaded.
+- `tts.generate`, books (start, resume, add, reread, settings, each role's voice), Redub and training refuse a voice with
+  `not_commercial` (`bad_request`, `reason` `personal_voice`), and one with `origin_unknown` (`voice_origin_unknown`)
+  until `voices.rename` with `designed_by` answers, see
+  [Where a voice comes from](03-voices.md#where-a-voice-comes-from).
+- What was made in Personal mode stays apart, in both modes it can be listed, played and deleted:
+  - A book goes on (`book.resume`, `book.add`, `book.reread`, `book.start` with its `ref`) only in the mode it was started
+    in, whatever the number of the licence: `personal_book`, or `commercial_book` in Personal mode. Nothing of it changes.
+  - `audio.export`, `video.export` (its `path` and every part), `subtitles.export` with a `path` it reads the lines from,
+    `redub.dub` and `redub.render` refuse a file Mimvox made without a licence: `personal_file`. The file's own tag tells
+    it, else its result sidecar. Results from before there were tags have neither: in `<data>/outputs`, a name that
+    Mimvox gave (`<stamp>.wav`, `redub_<stamp>.mp4`) counts as made without a licence, and a book's chapter as its
+    `book.json` says. Every other file passes, also one whose tags cannot be read (logged). `redub.probe` and
+    `redub.transcribe` take any file: they make no sound. Personal mode refuses no file.
 
 ## `engine.language`
 The language belongs to the client that set it: requests that carry the same `client` (none for the app), the jobs

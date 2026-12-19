@@ -4,6 +4,7 @@ use super::components::{
     Button, Tone, accent_glass, dropdown_chip, empty_state, glass_card, icon_button, icon_el, icons, popover,
     progress_bar, section_panel, segmented, status_dot,
 };
+use super::licence::{self, Item, Pick};
 use super::playbar;
 use super::shell::{self, EngineStatus, VoiceInfo};
 use super::theme::{Palette, motion, radius, ty};
@@ -19,7 +20,7 @@ use crate::state::{AppState, Screen};
 use rune::{Align, El, GrowthSpec, ScrollSpec, TextEdit, col, el, row, text};
 use serde_json::{Value, json};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -72,6 +73,9 @@ pub struct Draft {
     /// The book its chapters are read into: one book, more chapters added to it as they are picked.
     #[serde(default)]
     pub book_id: Option<String>,
+    /// The native speaker of the book this one is a copy of; Auto picks the closest one for each voice.
+    #[serde(default)]
+    native_voice: protocol::NativeVoice,
 }
 
 fn draft_chapters(list: &[protocol::TextChapter]) -> Vec<DraftChapter> {
@@ -137,6 +141,8 @@ struct Cast {
     req: Option<u64>,
     /// The engine's key of the running `book.cast` job.
     job: Option<String>,
+    /// The id of that job.
+    run: Option<String>,
     pct: f32,
     cancelling: bool,
     /// [`chapter_fingerprint`]s of the chapters the engine has searched (`book.cast_status`), in any grouping.
@@ -181,10 +187,14 @@ pub struct BookState {
     pub project: Option<BookSummary>,
     /// "pause" or "cancel" until the job's end event arrives.
     stopping: Option<&'static str>,
-    start_req: Option<u64>,
+    pub(super) start_req: Option<u64>,
     resume_req: Option<u64>,
+    /// `book.get` with the texts, for a draft made from the book, and the path it is kept under.
+    text_req: Option<(u64, PathBuf, FromBook)>,
     get_req: Option<u64>,
     reread_req: Option<u64>,
+    /// Books being deleted, cancelled or given other settings.
+    changes: HashSet<u64>,
     /// The "Change voice" menu: `Some(None)` lists the voices, `Some(Some(id))` asks what to read again with it.
     pub voice_menu: Option<Option<String>>,
     list_req: Option<u64>,
@@ -242,8 +252,10 @@ impl Default for BookState {
             stopping: None,
             start_req: None,
             resume_req: None,
+            text_req: None,
             get_req: None,
             reread_req: None,
+            changes: HashSet::new(),
             voice_menu: None,
             list_req: None,
             play_req: None,
@@ -396,7 +408,8 @@ fn opened(s: &mut AppState, file: TextImport, purpose: Purpose) {
     let mut file = file;
     let auto = file.parts.take().filter(|p| !p.chapters.is_empty()).map(|p| (p.how, draft_chapters(&p.chapters)));
     file.chapters.clear(); // the texts live in the draft chapters (edited there)
-    s.book.draft = Some(Draft { file, chapters, auto, before_split: None, book_id: None });
+    s.book.draft =
+        Some(Draft { file, chapters, auto, before_split: None, book_id: None, native_voice: Default::default() });
     // Another book: its speakers and voices are its own.
     s.book.cast = Cast::default();
     s.book.renaming = None;
@@ -573,6 +586,13 @@ fn split(s: &mut AppState, i: usize) {
     d.chapters.splice(i..=i, [first, second]);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FromBook {
+    Copy,
+    /// The book's own draft is lost, and there is no file to read again.
+    Reopen,
+}
+
 fn start_blocker(s: &AppState) -> Option<String> {
     match &s.shell.engine {
         EngineStatus::Ready { .. } => {}
@@ -581,6 +601,9 @@ fn start_blocker(s: &AppState) -> Option<String> {
     }
     if !role_ready(s, Role::Narrator) {
         return Some(t("book.need_narrator"));
+    }
+    if used_roles(s).into_iter().any(|role| role_greyed(s, role).is_some()) {
+        return Some(t("licence.choose_voice"));
     }
     if s.speak.is_generating() {
         return Some(t("book.wait_speak"));
@@ -628,7 +651,7 @@ fn character_roles(voices: u8, second: Role) -> &'static [Role] {
     }
 }
 
-fn role_voice(s: &AppState, role: Role) -> Option<&VoiceInfo> {
+pub(super) fn role_voice(s: &AppState, role: Role) -> Option<&VoiceInfo> {
     let find = |id: Option<&str>| id.and_then(|id| s.shell.voices.iter().find(|v| v.id == id));
     match role {
         Role::Narrator => find(s.book.cast.narrator.as_deref()).or_else(|| find(s.shell.active_voice.as_deref())),
@@ -644,6 +667,24 @@ fn sample(s: &AppState, role: Role) -> Option<&Value> {
 /// A generated sample, or else a voice picked for the role.
 fn role_ready(s: &AppState, role: Role) -> bool {
     sample(s, role).is_some() || role_voice(s, role).is_some()
+}
+
+fn role_greyed(s: &AppState, role: Role) -> Option<String> {
+    let sample = sample(s, role).map(|t| t.get("not_commercial").and_then(Value::as_bool).unwrap_or(false));
+    match (sample, role_voice(s, role)) {
+        (Some(not_commercial), _) => licence::personal_only(s, Item::Take { not_commercial }),
+        (None, Some(v)) => licence::personal_only(s, Item::Voice(v)),
+        (None, None) => None,
+    }
+}
+
+fn asks_origin(s: &mut AppState) -> bool {
+    let voices: Vec<String> = used_roles(s)
+        .into_iter()
+        .filter(|role| sample(s, *role).is_none())
+        .filter_map(|role| role_voice(s, role).map(|v| v.id.clone()))
+        .collect();
+    voices.iter().any(|id| licence::asks_origin(s, id, Pick::Nothing))
 }
 
 /// The roles this reading uses: the narrator and the character voices.
@@ -665,6 +706,7 @@ fn reuse_book_voices(s: &mut AppState) {
             .voices
             .iter()
             .rev()
+            .filter(|v| licence::personal_only(s, Item::Voice(v)).is_none())
             .find(|v| v.book.as_deref() == Some(title.as_str()) && v.book_role.as_deref() == Some(role.id()))
             .map(|v| v.id.clone());
         if let (true, Some(id)) = (empty, found) {
@@ -688,7 +730,7 @@ pub fn book_language(s: &AppState) -> String {
     }
 }
 
-fn set_role_voice(s: &mut AppState, role: Role, id: &str) {
+pub(super) fn set_role_voice(s: &mut AppState, role: Role, id: &str) {
     s.book.cast.samples.retain(|(r, _)| *r != role);
     match role {
         Role::Narrator => s.book.cast.narrator = Some(id.to_owned()),
@@ -797,6 +839,25 @@ fn cast_running(s: &AppState) -> bool {
     s.book.cast.req.is_some() || s.book.cast.job.is_some()
 }
 
+/// A file or a book's texts are on their way into the workspace.
+pub(super) fn opening(s: &AppState) -> bool {
+    s.book.importing.is_some() || s.book.text_req.is_some()
+}
+
+pub(super) fn making_voice(s: &AppState) -> bool {
+    s.book.cast.design.is_some()
+}
+
+/// The engine is changing a book, or keeping a role's take as a voice.
+pub(super) fn saving(s: &AppState) -> bool {
+    let (b, c) = (&s.book, &s.book.cast);
+    b.add_req.is_some()
+        || b.reread_req.is_some()
+        || !b.changes.is_empty()
+        || !c.imports.is_empty()
+        || !c.adopting.is_empty()
+}
+
 /// Book's speaker search has the GPU: the speech models are paused until it ends.
 pub fn finding_speakers(s: &AppState) -> bool {
     cast_running(s)
@@ -866,11 +927,23 @@ fn generate_blocker(s: &AppState) -> Option<String> {
         Some(t("book.gen_wait_training"))
     } else if cast_running(s) {
         Some(t("book.gen_wait_cast"))
+    } else if role_designer(s).is_none() {
+        Some(t("book.gen_no_designer"))
     } else if s.book.voices > 1 {
         unsearched_note(s)
     } else {
         None
     }
+}
+
+/// The model that makes a role's voice: OmniVoice, or in Commercial mode another one that speaks the book's language.
+fn role_designer(s: &AppState) -> Option<String> {
+    if super::speak::usable(s, "omnivoice") {
+        return Some("omnivoice".into());
+    }
+    let lang = book_language(s);
+    let mut designers = super::design::designers(s).into_iter().filter(|m| super::speak::usable(s, &m.id));
+    designers.find(|m| m.languages.contains(&lang)).map(|m| m.id.clone())
 }
 
 fn sample_text(lang: &str, d: &Draft) -> String {
@@ -923,10 +996,10 @@ fn request_design(s: &mut AppState, role: Role) {
     };
     let found = s.book.cast.found.as_ref().and_then(|c| c.voices.clone());
     let voices = &found.unwrap_or(plain);
-    let Some(d) = s.book.draft.as_ref() else { return };
+    let (Some(d), Some(model)) = (s.book.draft.as_ref(), role_designer(s)) else { return };
     let lang = book_language(s);
     let params = json!({
-        "model": "omnivoice",
+        "model": model,
         "language": lang,
         "text": sample_text(&lang, d),
         "description": with_gender(role.description(voices), s.book.cast.genders.iter().find(|(r, _)| *r == role).map(|(_, g)| g.as_str())),
@@ -1022,6 +1095,9 @@ fn play_take(s: &mut AppState, role: Role) {
     }
 }
 
+/// The engine's estimate of a text's length.
+const WORDS_A_MINUTE: f32 = 145.0;
+
 const CAST_NAMES: usize = 3;
 
 fn cast_caption(c: &BookCast) -> String {
@@ -1050,7 +1126,7 @@ fn start(s: &mut AppState) {
         shell::toast(s, Tone::Warning, why);
         return;
     }
-    if import_samples(s) {
+    if asks_origin(s) || import_samples(s) {
         return;
     }
     s.book.run_preset = Some(preset(s, Job::Book));
@@ -1069,11 +1145,11 @@ fn start(s: &mut AppState) {
         voice_match: s.speak.voice_match,
         quality: s.speak.quality,
         speed: s.speak.speed,
-        accent: super::speak::accent_param(s, &lang).map(|_| protocol::NativeVoice::Auto),
+        accent: super::speak::accent_param(s, &lang).map(|_| d.native_voice),
         output_format: &out,
         m4b: s.book.m4b,
         read_titles: s.book.read_titles,
-        exact_stress: s.speak.exact_stress,
+        exact_stress: super::speak::exact_stress(s),
         model: &super::speak::model(s),
         men: cast_voice(s, Role::Men),
         women: cast_voice(s, Role::Women),
@@ -1167,7 +1243,13 @@ fn book_row<'a>(s: &'a AppState, c: &DraftChapter) -> Option<(&'a BookSummary, &
     Some((b, b.chapter_list.iter().find(|r| r.index as usize == at)?))
 }
 
-/// A book read from the draft's file before: the draft goes on with it rather than making another.
+fn other_mode(s: &AppState, b: &BookSummary) -> Option<String> {
+    let commercial = licence::made_commercially(s, b).then(|| t("licence.made_commercial"));
+    commercial.or_else(|| licence::personal_only(s, Item::Book(b)))
+}
+
+/// A book read from the draft's file before: the draft goes on with it rather than making another. Of several it is
+/// one that this mode goes on with.
 fn same_file_book(s: &AppState) -> Option<String> {
     let d = s.book.draft.as_ref().filter(|d| d.book_id.is_none())?;
     let path = d.file.path.to_str()?;
@@ -1175,7 +1257,7 @@ fn same_file_book(s: &AppState) -> Option<String> {
         .recent
         .iter()
         .filter(|b| b.source.as_deref() == Some(path))
-        .max_by(|a, b| a.id.cmp(&b.id))
+        .max_by_key(|b| (other_mode(s, b).is_none(), b.id.clone()))
         .map(|b| b.id.clone())
 }
 
@@ -1245,7 +1327,7 @@ fn read_cells(s: &AppState, p: Palette, mut r: El, b: &BookSummary, c: &BookChap
         _ => (el().size(10.0, 10.0).radius(5.0).border(1.0, p.text_faint), t("book.chapter_waiting")),
     };
     // Only what applies is shown: read again once the chapter is read and the book is not being read.
-    if c.status == "done" && !running && s.book.reread_req.is_none() {
+    if c.status == "done" && !running && s.book.reread_req.is_none() && other_mode(s, b).is_none() {
         r = r.child(small_icon(p, format!("book-redo{idx}"), &icons::REFRESH, &t("book.reread_chapter"), move |s| {
             reread(s, None, Some(vec![idx]))
         }));
@@ -1284,7 +1366,8 @@ fn settings_now(s: &AppState, params: &mut Value) {
         params["voices"] = json!({ "men": cast_voice(s, Role::Men), "women": cast_voice(s, Role::Women) });
         params["cast"] = json!(s.book.cast_mode.as_str());
     }
-    for (key, on) in [("m4b", s.book.m4b), ("read_titles", s.book.read_titles), ("exact_stress", s.speak.exact_stress)]
+    for (key, on) in
+        [("m4b", s.book.m4b), ("read_titles", s.book.read_titles), ("exact_stress", super::speak::exact_stress(s))]
     {
         params[key] = json!(on);
     }
@@ -1294,7 +1377,8 @@ fn settings_now(s: &AppState, params: &mut Value) {
 fn send_settings(s: &mut AppState) {
     let Some(id) = linked(s).map(|b| b.id.clone()) else { return };
     let params = json!({ "id": id, "m4b": s.book.m4b, "read_titles": s.book.read_titles });
-    let _ = shell::request(s, "book.settings", params);
+    let req = shell::request(s, "book.settings", params);
+    s.book.changes.extend(req);
 }
 
 /// A chapter of the draft's book is read and its file is there.
@@ -1321,6 +1405,9 @@ fn read_blocker(s: &AppState) -> Option<String> {
     if b.status == "running" {
         return None;
     }
+    if let Some(why) = other_mode(s, b) {
+        return Some(why);
+    }
     if new_chapters(s).is_empty() {
         let waiting = s
             .book
@@ -1342,6 +1429,9 @@ fn read_book(s: &mut AppState) {
     }
     if let Some(why) = read_blocker(s) {
         shell::toast(s, Tone::Warning, why);
+        return;
+    }
+    if asks_origin(s) {
         return;
     }
     s.book.run_preset = Some(preset(s, Job::Book));
@@ -1377,12 +1467,13 @@ fn stop(s: &mut AppState, how: &'static str) {
     let Some(id) = s.book.project.as_ref().map(|p| p.id.clone()) else { return };
     let method = if how == "pause" { "book.pause" } else { "book.cancel" };
     let (m, p) = protocol::book_id_request(method, &id);
-    if shell::request(s, m, p).is_some() {
+    if let Some(req) = shell::request(s, m, p) {
         let running = s.book.project.as_ref().is_some_and(|p| p.status == "running");
         if running {
             s.book.stopping = Some(how);
         } else if how == "cancel" {
             // A paused book: the engine just drops the unfinished chapter.
+            s.book.changes.insert(req);
             if let Some(p) = s.book.project.as_mut() {
                 p.status = "cancelled".into();
                 reset_partial(p);
@@ -1412,6 +1503,8 @@ struct Entry {
     pulse: bool,
     detail: String,
     current: bool,
+    personal: Option<String>,
+    commercial: bool,
 }
 
 /// Every book the engine has, and every draft kept for a file no book was read from yet.
@@ -1445,6 +1538,8 @@ fn book_entries(s: &AppState) -> Vec<Entry> {
             pulse,
             detail,
             current,
+            personal: licence::personal_only(s, Item::Book(b)),
+            commercial: licence::made_commercially(s, b),
         });
     }
     let mut drafts: Vec<(PathBuf, String)> = s.book.drafts.clone();
@@ -1465,7 +1560,19 @@ fn book_entries(s: &AppState) -> Vec<Entry> {
             None => t("book.entry_not_read"),
         };
         let key = format!("draft-{:016x}", text_key(&path.to_string_lossy()));
-        out.push(Entry { key, title, path: Some(path), book: None, word, tone, pulse, detail, current });
+        out.push(Entry {
+            key,
+            title,
+            path: Some(path),
+            book: None,
+            word,
+            tone,
+            pulse,
+            detail,
+            current,
+            personal: None,
+            commercial: false,
+        });
     }
     out
 }
@@ -1567,11 +1674,126 @@ fn open_entry(s: &mut AppState, path: Option<PathBuf>, book: Option<String>) {
         link_book(s);
         return;
     }
+    if let Some(id) = book.filter(|_| copied_from(&path).is_some()) {
+        ask_text(s, &id, path, FromBook::Reopen);
+        return;
+    }
     let Some(file) = FullPath::full(&path).ok().filter(|file| file.is_file()) else {
         shell::toast(s, Tone::Warning, tf("book.file_moved", &[("file", &path.display())]));
         return;
     };
     import(s, file, Purpose::Book);
+}
+
+/// Drafts and books are kept by their file, so a copy has a path of its own, which is no file.
+const COPY_MARK: &str = "#commercial-";
+
+fn copy_path(source: &Path, id: &str) -> PathBuf {
+    let source = copied_from(source).unwrap_or_else(|| source.to_path_buf());
+    let mut path = source.into_os_string();
+    path.push(format!("{COPY_MARK}{id}"));
+    path.into()
+}
+
+fn copied_from(path: &Path) -> Option<PathBuf> {
+    Some(PathBuf::from(path.to_str()?.rsplit_once(COPY_MARK)?.0))
+}
+
+/// The text of a Personal book as a new one for Commercial mode; the copy made before is opened again.
+fn commercial_copy(s: &mut AppState) {
+    let (Some(d), Some(b)) = (s.book.draft.as_ref(), linked(s)) else { return };
+    let id = b.id.clone();
+    let path = copy_path(&d.file.path, &id);
+    let source = path.to_str();
+    let made = s.book.recent.iter().find(|b| b.source.as_deref() == source && other_mode(s, b).is_none());
+    let made = made.map(|b| b.id.clone());
+    if made.is_some() || read_slot(&path).is_some() {
+        open_entry(s, Some(path), made);
+    } else {
+        ask_text(s, &id, path, FromBook::Copy);
+    }
+}
+
+fn ask_text(s: &mut AppState, id: &str, path: PathBuf, how: FromBook) {
+    match shell::request(s, "book.get", json!({ "id": id, "text": true })) {
+        Some(req) => s.book.text_req = Some((req, path, how)),
+        None => shell::toast(s, Tone::Danger, shell::engine_down(s, t("book.no_engine"))),
+    }
+}
+
+fn open_from_book(s: &mut AppState, book: &Value, path: PathBuf, how: FromBook) {
+    let Ok(b) = serde_json::from_value::<BookSummary>(book.clone()) else { return };
+    let rows = book["chapter_list"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let chapters: Vec<DraftChapter> = rows
+        .iter()
+        .map(|row| {
+            let text = row["text"].as_str().unwrap_or_default();
+            let words = row["words"].as_u64().map_or_else(|| text.split_whitespace().count() as u32, |n| n as u32);
+            DraftChapter {
+                title: row["title"].as_str().unwrap_or_default().to_owned(),
+                text: text.to_owned(),
+                words,
+                est_s: words as f32 / WORDS_A_MINUTE * 60.0,
+                include: true,
+                key: OnceLock::new(),
+            }
+        })
+        .collect();
+    let of_book = s.book.draft.as_ref().filter(|d| d.book_id.as_deref() == Some(b.id.as_str()));
+    let file = of_book.map(|d| d.file.clone()).unwrap_or_else(|| TextImport {
+        name: copied_from(&path).and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned())).unwrap_or_default(),
+        format: b.format.clone().unwrap_or_default(),
+        ..Default::default()
+    });
+    let file = TextImport {
+        path,
+        title: b.title.clone(),
+        language: b.language.clone().unwrap_or(file.language),
+        words: chapters.iter().map(|c| c.words).sum(),
+        est_s: chapters.iter().map(|c| c.est_s).sum(),
+        ..file
+    };
+    stash_current(s);
+    let book_id = (how == FromBook::Reopen).then(|| b.id.clone());
+    let native_voice = match how {
+        FromBook::Copy => {
+            protocol::NativeVoice::from_str(book["settings"]["native_voice"].as_str().unwrap_or_default())
+        }
+        FromBook::Reopen => Default::default(),
+    };
+    s.book.draft = Some(Draft { file, chapters, auto: None, before_split: None, book_id, native_voice });
+    s.book.book_keys.clear();
+    s.book.renaming = None;
+    s.book.shown = true;
+    s.book.cast = Cast {
+        narrator: b.voice_id.clone(),
+        men: book_role_voice(&b, Role::Men).map(str::to_owned),
+        women: book_role_voice(&b, Role::Women).map(str::to_owned),
+        ..Cast::default()
+    };
+    match how {
+        FromBook::Copy => take_settings(s, &b, &book["settings"]),
+        FromBook::Reopen => link_book(s),
+    }
+}
+
+fn take_settings(s: &mut AppState, b: &BookSummary, was: &Value) {
+    let number = |key: &str| was[key].as_f64().map(|n| n as f32);
+    let flag = |key: &str| was[key].as_bool();
+    let (men, women) = (book_role_voice(b, Role::Men).is_some(), book_role_voice(b, Role::Women).is_some());
+    s.book.voices = 1 + u8::from(men) + u8::from(women);
+    if men != women {
+        s.book.second = if women { Role::Women } else { Role::Men };
+    }
+    s.book.cast_mode = serde_json::from_value(was["cast"].clone()).unwrap_or(s.book.cast_mode);
+    s.book.m4b = flag("m4b").unwrap_or(s.book.m4b);
+    s.book.read_titles = flag("read_titles").unwrap_or(s.book.read_titles);
+    s.book.expressiveness = number("expressiveness").unwrap_or(s.book.expressiveness);
+    s.book.settings_dirty = true;
+    if let Some(format) = was["output_format"].as_str() {
+        super::formats::pick_output(s, format);
+    }
+    super::speak::take_settings(s, was);
 }
 
 /// Takes a book off the list: its draft, and the engine's record of it (the audio files stay).
@@ -1597,7 +1819,8 @@ fn remove_entry(s: &mut AppState, path: Option<PathBuf>, book: Option<String>) {
 
 fn forget_book(s: &mut AppState, id: &str) {
     let (m, p) = protocol::book_id_request("book.delete", id);
-    if shell::request(s, m, p).is_some() {
+    if let Some(req) = shell::request(s, m, p) {
+        s.book.changes.insert(req);
         s.book.recent.retain(|b| b.id != id);
         if s.book.project.as_ref().is_some_and(|p| p.id == id) {
             s.book.project = None;
@@ -1694,17 +1917,22 @@ pub fn on_engine(s: &mut AppState, msg: &EngineMsg) {
             s.book.first_list = true;
         }
         EngineMsg::Exited { .. } => {
-            s.book.listed = false;
-            s.book.stopping = None;
-            s.book.start_req = None;
-            s.book.resume_req = None;
-            let c = &mut s.book.cast;
+            let b = &mut s.book;
+            b.listed = false;
+            b.stopping = None;
+            (b.start_req, b.resume_req, b.add_req, b.reread_req) = (None, None, None, None);
+            (b.importing, b.text_req) = (None, None);
+            b.changes.clear();
+            (b.list_req, b.get_req, b.link_req, b.play_req) = (None, None, None, None);
+            let c = &mut b.cast;
             if c.req.take().is_some() | c.job.take().is_some() {
                 c.error = Some(t("book.engine_stopped"));
             }
             c.cancelling = false;
             c.design = None;
+            c.status_req = None;
             c.imports.clear();
+            c.adopting.clear();
             if let Some(p) = s.book.project.as_mut().filter(|p| p.status == "running") {
                 p.status = "paused".into();
                 p.interrupted = true;
@@ -1713,12 +1941,15 @@ pub fn on_engine(s: &mut AppState, msg: &EngineMsg) {
         }
         EngineMsg::Response { id, result } => on_response(s, *id, result),
         EngineMsg::Event(ev) if ev.event.starts_with("book.") => on_event(s, &ev.event, &ev.data),
+        EngineMsg::Event(ev) if ev.event == "job.error" => on_job_error(s, ev),
         _ => {}
     }
 }
 
 fn on_response(s: &mut AppState, id: u64, result: &Result<Value, protocol::EngineError>) {
+    let licence = licence::label(s);
     let b = &mut s.book;
+    b.changes.remove(&id);
     if let Some((req, purpose)) = b.importing.filter(|(r, _)| *r == id) {
         let _ = req;
         b.importing = None;
@@ -1757,6 +1988,8 @@ fn on_response(s: &mut AppState, id: u64, result: &Result<Value, protocol::Engin
                     chapters: rows.len() as u32,
                     words: rows.iter().map(|r| r.words).sum(),
                     folder: st.folder.clone(),
+                    source: d.file.path.to_str().map(str::to_owned),
+                    licence,
                     chapter_list: rows,
                     ..Default::default()
                 });
@@ -1795,7 +2028,7 @@ fn on_response(s: &mut AppState, id: u64, result: &Result<Value, protocol::Engin
     } else if b.cast.req == Some(id) {
         b.cast.req = None;
         match result.clone().and_then(protocol::parse_result::<BookCast>) {
-            Ok(c) if c.job.is_some() => b.cast.job = Some(c.key),
+            Ok(c) if c.job.is_some() => (b.cast.job, b.cast.run) = (Some(c.key), c.job),
             Ok(c) => {
                 b.cast.found = Some(c);
                 searched(&mut b.cast);
@@ -1875,6 +2108,11 @@ fn on_response(s: &mut AppState, id: u64, result: &Result<Value, protocol::Engin
                 super::speak::job_notes(s, st.accent_note.as_deref(), st.reference_note.as_deref());
             }
             Err(e) => shell::toast(s, Tone::Danger, friendly(&e)),
+        }
+    } else if let Some((_, path, how)) = b.text_req.take_if(|(r, ..)| *r == id) {
+        match result {
+            Ok(book) => open_from_book(s, book, path, how),
+            Err(e) => shell::toast(s, Tone::Danger, friendly(e)),
         }
     } else if b.link_req == Some(id) {
         b.link_req = None;
@@ -1976,6 +2214,17 @@ fn unfinished_of_voice(s: &AppState) -> Option<String> {
 
 fn unfinished(b: &BookSummary) -> bool {
     matches!(b.status.as_str(), "paused" | "error" | "running")
+}
+
+fn on_job_error(s: &mut AppState, ev: &protocol::Event) {
+    let (b, mut data) = (&s.book, ev.data.clone());
+    if b.cast.job.is_some() && b.cast.run == ev.job {
+        data["key"] = json!(b.cast.job);
+        on_event(s, "book.cast_error", &data);
+    } else if let Some(book) = b.project.iter().chain(&b.recent).find(|b| b.job.is_some() && b.job == ev.job) {
+        data["id"] = json!(book.id);
+        on_event(s, "book.error", &data);
+    }
 }
 
 fn on_event(s: &mut AppState, name: &str, data: &Value) {
@@ -2338,7 +2587,7 @@ fn model_id(s: &AppState, lang: &str) -> String {
     let model = super::speak::model_for(s, lang);
     let holos = lang == "uk"
         && super::setuprun::has(s, "ukrainian")
-        && s.speak.exact_stress
+        && super::speak::exact_stress(s)
         && matches!(model.as_str(), "auto" | "omnivoice");
     if holos { "holos".into() } else { super::speak::reads(s, lang) }
 }
@@ -2359,19 +2608,6 @@ pub fn make_rate(s: &AppState, job: Job) -> Option<super::speed::Rate> {
     let omnivoice = matches!(model_id(s, &lang).as_str(), "auto" | "omnivoice");
     let device = s.onboarding.device.as_ref().filter(|_| omnivoice);
     super::speed::rate(s.book.rates.get(&preset(s, job)).copied(), device, fast)
-}
-
-fn long_to_make(s: &AppState, make: Option<super::speed::Rate>, audio: f32) -> bool {
-    match make {
-        Some(rate) => rate.typical() * audio > super::waitlist::LONG_JOB_S,
-        // No speed yet: every model but HolosTTS reads slower than real time on Apple chips and the processor and
-        // takes at least a tenth of the audio's length on a graphics card (RTF 0.1-0.3 on an RTX 4070).
-        None if model_id(s, &book_language(s)) == "holos" => false,
-        None => {
-            let floor = if matches!(super::onboarding::backend(s), Some("mps" | "cpu")) { 1.0 } else { 0.1 };
-            floor * audio > super::waitlist::LONG_JOB_S
-        }
-    }
 }
 
 /// With no-break spaces, so a line never ends between a number and its unit.
@@ -2524,10 +2760,6 @@ fn draft_view(s: &AppState, p: Palette, d: &Draft) -> El {
             None if inc.is_empty() => stat("—".into(), t("book.stat_make")),
             None => stat(t("book.stat_after_first"), t("book.stat_make_time")),
         });
-    let tease = long_to_make(s, make, audio)
-        .then(|| super::waitlist::teaser(s, p, "book", t("waitlist.book")))
-        .flatten()
-        .map(|line| line.pt(12.0).border_sides([1.0, 0.0, 0.0, 0.0], p.well_rim));
     let totals = col()
         .key("book-totals")
         .w_full()
@@ -2538,8 +2770,7 @@ fn draft_view(s: &AppState, p: Palette, d: &Draft) -> El {
         .fill(p.well)
         .border(1.0, p.well_rim)
         .child(stats)
-        .children(split_line(p, d))
-        .children(tease);
+        .children(split_line(p, d));
     let list = col().key("book-chapter-rows").w_full().gap(2.0).growth(GrowthSpec::default()).virtual_rows(
         d.chapters.len(),
         40.0,
@@ -2568,6 +2799,7 @@ fn draft_view(s: &AppState, p: Palette, d: &Draft) -> El {
     let starting = s.book.start_req.is_some() || s.book.add_req.is_some();
     let bar = match linked.filter(|b| b.status == "running") {
         Some(b) => project_bar(s, p, b),
+        None if linked.is_some_and(|b| other_mode(s, b).is_some()) => other_mode_bar(s, p),
         None => row()
             .key("book-bar")
             .w_full()
@@ -2583,14 +2815,7 @@ fn draft_view(s: &AppState, p: Palette, d: &Draft) -> El {
                         text(hint).font(ty::CAPTION).color(if block.is_some() { p.warn } else { p.text_faint }).wrap(),
                     ),
             )
-            .children(has_files(s).then(|| {
-                Button::new(t("book.open_folder"))
-                    .ghost()
-                    .icon(&icons::FOLDER)
-                    .key("book-open-folder")
-                    .on_press(open_folder)
-                    .build(p)
-            }))
+            .children(folder_button(s, p))
             .child(
                 Button::new(if starting { t("book.starting") } else { t("book.read") })
                     .primary()
@@ -2628,6 +2853,53 @@ fn draft_view(s: &AppState, p: Palette, d: &Draft) -> El {
             .child(cast_view(s, p)),
     );
     c.child(bar)
+}
+
+fn folder_button(s: &AppState, p: Palette) -> Option<El> {
+    has_files(s).then(|| {
+        Button::new(t("book.open_folder"))
+            .ghost()
+            .icon(&icons::FOLDER)
+            .key("book-open-folder")
+            .on_press(open_folder)
+            .build(p)
+    })
+}
+
+fn other_mode_bar(s: &AppState, p: Palette) -> El {
+    let personal = linked(s).and_then(|b| licence::personal_only(s, Item::Book(b)));
+    let (title, why) = match &personal {
+        Some(why) => (t("licence.personal_only"), why.clone()),
+        None => (t("licence.made_commercial"), t("licence.commercial_book")),
+    };
+    let go = if personal.is_some() {
+        Some(
+            Button::new(t("licence.copy_book"))
+                .help(t("licence.copy_book_help"))
+                .key("book-commercial-copy")
+                .disabled(s.book.text_req.is_some() || !matches!(s.shell.engine, EngineStatus::Ready { .. }))
+                .on_press(commercial_copy),
+        )
+    } else {
+        licence::available(s).then(|| {
+            Button::new(t("licence.turn_on")).key("book-turn-on-commercial").on_press(|s| licence::choose(s, true))
+        })
+    };
+    row()
+        .key("book-bar")
+        .w_full()
+        .gap(16.0)
+        .center_y()
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(text(title).font(ty::LABEL).color(p.text))
+                .child(text(why).font(ty::CAPTION).color(p.text_dim).wrap()),
+        )
+        .children(folder_button(s, p))
+        .children(go.map(|b| b.primary().large().build(p)))
 }
 
 fn cast_view(s: &AppState, p: Palette) -> El {
@@ -2801,6 +3073,7 @@ fn role_row(s: &AppState, p: Palette, role: Role, can: bool) -> El {
     } else {
         voice.map_or_else(|| t("book.pick_voice"), |v| v.name.clone())
     };
+    let greyed = role_greyed(s, role);
     let picker = dropdown_chip(
         p,
         &format!("book-role-{}", role.id()),
@@ -2820,7 +3093,14 @@ fn role_row(s: &AppState, p: Palette, role: Role, can: bool) -> El {
         .child(text(role.name()).font(ty::LABEL).color(p.text_dim).w(80.0))
         .child(gender_pick(s, p, role))
         .child(
-            row().grow(1.0).min_w(0.0).gap(10.0).center_y().child(picker.shrink()).child(role_mismatch(p, role, voice)),
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(10.0)
+                .center_y()
+                .child(picker.shrink())
+                .children(greyed.map(|why| licence::personal_note(p, format!("book-role-personal-{}", role.id()), why)))
+                .child(role_mismatch(p, role, voice)),
         );
     if let Some(path) = role_audio(s, role) {
         let playing = take_playing(s, &path);
@@ -2907,37 +3187,54 @@ fn role_mismatch(p: Palette, role: Role, voice: Option<&VoiceInfo>) -> El {
         .child(text(why).font(ty::CAPTION).color(p.warn))
 }
 
+fn voice_item(
+    s: &AppState,
+    p: Palette,
+    key: String,
+    v: &VoiceInfo,
+    on: bool,
+    pick: impl Fn(&mut AppState) + 'static,
+) -> El {
+    let why = licence::personal_only(s, Item::Voice(v));
+    let dim = if why.is_some() { licence::GREYED } else { 1.0 };
+    let item = row()
+        .key(key)
+        .role("button")
+        .label(v.name.clone())
+        .w_full()
+        .h(38.0)
+        .px(12.0)
+        .gap(10.0)
+        .center_y()
+        .radius(19.0)
+        .fill(if on { p.accent.alpha(0.14) } else { rune::Color::TRANSPARENT })
+        .focusable(true)
+        .child(text(v.name.clone()).font(ty::LABEL).color(p.text).opacity(dim).grow(1.0).min_w(0.0).truncate())
+        .children(why.is_some().then(|| licence::personal_badge(p).a11y_hidden()))
+        .child(el().w(16.0).children(on.then(|| icon_el(&icons::CHECK, 14.0, p.accent))));
+    match why {
+        Some(why) => item.aria_disabled(true).help(why),
+        None => item.hover(p.glass_hover).on_press(pick),
+    }
+}
+
 fn role_menu(s: &AppState, p: Palette, role: Role) -> El {
     let chosen = role_voice(s, role).map(|v| v.id.as_str());
     let mut list = col().w_full().gap(2.0);
-    let (own, book) = shell::by_kind(&s.shell.voices);
+    let (own, book) = shell::voices_for_choice(s);
     for (i, v) in own.iter().chain(&book).enumerate() {
         if i == own.len() {
             list = list.child(shell::group_heading(p, &t("voice.book_voices")));
         }
         let on = chosen == Some(v.id.as_str());
         let id = v.id.clone();
-        list = list.child(
-            row()
-                .key(format!("book-role-voice-{}", v.id))
-                .role("button")
-                .label(v.name.clone())
-                .w_full()
-                .h(38.0)
-                .px(12.0)
-                .gap(10.0)
-                .center_y()
-                .radius(19.0)
-                .fill(if on { p.accent.alpha(0.14) } else { rune::Color::TRANSPARENT })
-                .hover(p.glass_hover)
-                .focusable(true)
-                .on_press(move |s: &mut AppState| {
-                    set_role_voice(s, role, &id);
-                    s.book.role_menu = None;
-                })
-                .child(text(v.name.clone()).font(ty::LABEL).color(p.text).grow(1.0).truncate())
-                .child(el().w(16.0).children(on.then(|| icon_el(&icons::CHECK, 14.0, p.accent)))),
-        );
+        let item = voice_item(s, p, format!("book-role-voice-{}", v.id), v, on, move |s: &mut AppState| {
+            if !licence::asks_origin(s, &id, Pick::Role(role)) {
+                set_role_voice(s, role, &id);
+            }
+            s.book.role_menu = None;
+        });
+        list = list.child(item);
     }
     if s.shell.voices.is_empty() {
         list = list.child(text(t("voice.none")).font(ty::CAPTION).color(p.text_faint).px(12.0).py(10.0));
@@ -3496,7 +3793,14 @@ pub fn side_panel(s: &AppState, p: Palette, own_scroll: bool) -> El {
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(2.0)
-                    .child(text(e.title.clone()).key("book-recent-name").font(ty::LABEL).color(p.text).truncate())
+                    .child(
+                        text(e.title.clone())
+                            .key("book-recent-name")
+                            .font(ty::LABEL)
+                            .color(p.text)
+                            .opacity(if e.personal.is_some() { licence::GREYED } else { 1.0 })
+                            .truncate(),
+                    )
                     .child(
                         row().w_full().gap(6.0).center_y().child(status_dot(p, e.tone, e.pulse)).child(
                             text(format!("{} · {}", e.word, e.detail))
@@ -3506,6 +3810,13 @@ pub fn side_panel(s: &AppState, p: Palette, own_scroll: bool) -> El {
                                 .min_w(0.0)
                                 .wrap(),
                         ),
+                    )
+                    .children(e.personal.clone().map(|why| {
+                        row().pt(3.0).child(licence::personal_note(p, format!("book-personal-{}", e.key), why))
+                    }))
+                    .children(
+                        e.commercial
+                            .then(|| text(t("licence.made_commercial")).font(ty::CAPTION).color(p.text_dim).wrap()),
                     ),
             );
         if !e.pulse {
@@ -3696,7 +4007,14 @@ pub fn scene_imported(s: &mut AppState) {
             key: OnceLock::new(),
         })
         .collect();
-    s.book.draft = Some(Draft { file: scene_file(), chapters, auto: None, before_split: None, book_id: None });
+    s.book.draft = Some(Draft {
+        file: scene_file(),
+        chapters,
+        auto: None,
+        before_split: None,
+        book_id: None,
+        native_voice: Default::default(),
+    });
     s.book.recent = vec![BookSummary {
         id: "kobzar-20261101-090000".into(),
         title: "Кобзар".into(),
@@ -3740,6 +4058,7 @@ pub fn scene_autosplit_offer(s: &mut AppState) {
         auto: Some(("length".into(), parts)),
         before_split: None,
         book_id: None,
+        native_voice: Default::default(),
     });
 }
 
@@ -3893,6 +4212,121 @@ pub fn scenes() -> &'static [super::Scene] {
 }
 
 #[cfg(test)]
+pub(super) const ASKED: &[shell::Asked] = &[
+    shell::Asked {
+        what: "a file",
+        ask: |s| s.book.importing = Some((7, Purpose::Book)),
+        asks: |s| s.book.importing.is_some(),
+        waits: Some("modules.busy_opening"),
+    },
+    shell::Asked {
+        what: "a book's texts",
+        ask: |s| s.book.text_req = Some((7, PathBuf::new(), FromBook::Copy)),
+        asks: |s| s.book.text_req.is_some(),
+        waits: Some("modules.busy_opening"),
+    },
+    shell::Asked {
+        what: "a new book",
+        ask: |s| s.book.start_req = Some(7),
+        asks: |s| s.book.start_req.is_some(),
+        waits: Some("modules.busy_book"),
+    },
+    shell::Asked {
+        what: "a paused book",
+        ask: |s| s.book.resume_req = Some(7),
+        asks: |s| s.book.resume_req.is_some(),
+        waits: Some("modules.busy_book"),
+    },
+    shell::Asked {
+        what: "chapters read again",
+        ask: |s| s.book.reread_req = Some(7),
+        asks: |s| s.book.reread_req.is_some(),
+        waits: Some("modules.busy_saving"),
+    },
+    shell::Asked {
+        what: "more chapters",
+        ask: |s| s.book.add_req = Some(7),
+        asks: |s| s.book.add_req.is_some(),
+        waits: Some("modules.busy_saving"),
+    },
+    shell::Asked {
+        what: "a book forgotten",
+        ask: |s| shell::recorded(s, |s| forget_book(s, "b")),
+        asks: saving,
+        waits: Some("modules.busy_saving"),
+    },
+    shell::Asked {
+        what: "a paused book cancelled",
+        ask: |s| {
+            s.book.project = Some(BookSummary { id: "b".into(), status: "paused".into(), ..Default::default() });
+            shell::recorded(s, |s| stop(s, "cancel"));
+        },
+        asks: saving,
+        waits: Some("modules.busy_saving"),
+    },
+    shell::Asked {
+        what: "a book's settings",
+        ask: |s| {
+            let draft = json!({ "file": {}, "chapters": [], "auto": null, "before_split": null, "book_id": "b" });
+            s.book.draft = Some(serde_json::from_value(draft).unwrap());
+            s.book.project = Some(BookSummary { id: "b".into(), ..Default::default() });
+            shell::recorded(s, send_settings);
+        },
+        asks: saving,
+        waits: Some("modules.busy_saving"),
+    },
+    shell::Asked {
+        what: "the speakers",
+        ask: |s| s.book.cast.req = Some(7),
+        asks: |s| s.book.cast.req.is_some(),
+        waits: Some("modules.busy_finding"),
+    },
+    shell::Asked {
+        what: "a role's take",
+        ask: |s| s.book.cast.design = Some((7, Role::Men)),
+        asks: |s| s.book.cast.design.is_some(),
+        waits: Some("modules.busy_speech"),
+    },
+    shell::Asked {
+        what: "a role's voice",
+        ask: |s| s.book.cast.imports.push((7, Role::Men)),
+        asks: |s| !s.book.cast.imports.is_empty(),
+        waits: Some("modules.busy_saving"),
+    },
+    shell::Asked {
+        what: "a take added to the voices",
+        ask: |s| s.book.cast.adopting.push((7, Role::Men)),
+        asks: |s| !s.book.cast.adopting.is_empty(),
+        waits: Some("modules.busy_saving"),
+    },
+    shell::Asked {
+        what: "the searched chapters",
+        ask: |s| s.book.cast.status_req = Some(7),
+        asks: |s| s.book.cast.status_req.is_some(),
+        waits: None,
+    },
+    shell::Asked { what: "a book", ask: |s| s.book.get_req = Some(7), asks: |s| s.book.get_req.is_some(), waits: None },
+    shell::Asked {
+        what: "the books",
+        ask: |s| s.book.list_req = Some(7),
+        asks: |s| s.book.list_req.is_some(),
+        waits: None,
+    },
+    shell::Asked {
+        what: "a chapter to play",
+        ask: |s| s.book.play_req = Some((7, 0)),
+        asks: |s| s.book.play_req.is_some(),
+        waits: None,
+    },
+    shell::Asked {
+        what: "the draft's book",
+        ask: |s| s.book.link_req = Some(7),
+        asks: |s| s.book.link_req.is_some(),
+        waits: None,
+    },
+];
+
+#[cfg(test)]
 mod draft_tests {
     use super::*;
 
@@ -3910,26 +4344,6 @@ mod draft_tests {
         s.book.rates.insert("book holos Best  uk 1".into(), 0.019);
         let Some(crate::ui::speed::Rate::Guess { lo, hi }) = make_rate(&s, Job::Book) else { panic!() };
         assert!(lo * 57_900.0 > 3600.0 && hi < 0.5, "{lo} {hi}");
-    }
-
-    #[test]
-    fn a_long_book_offers_the_waitlist_before_any_speed_is_known() {
-        let mut s = AppState::default();
-        let on = |backend: &str| super::super::onboarding::DeviceInfo {
-            backend: Some(backend.into()),
-            name: None,
-            vram_gb: None,
-            version: None,
-            vendor: None,
-            cpu_fallback: Vec::new(),
-        };
-        s.onboarding.device = Some(on("mps"));
-        assert!(long_to_make(&s, None, 5.0 * 3600.0));
-        assert!(!long_to_make(&s, None, 10.0 * 60.0));
-        s.onboarding.device = Some(on("cuda"));
-        assert!(long_to_make(&s, None, 5.5 * 3600.0));
-        assert!(!long_to_make(&s, None, 2.0 * 3600.0));
-        assert!(long_to_make(&s, Some(crate::ui::speed::Rate::Measured(0.15)), 5.0 * 3600.0));
     }
 
     #[test]
@@ -3964,6 +4378,7 @@ mod draft_tests {
             auto: Some(("length".into(), vec![one("1", "a")])),
             before_split: Some(vec![one("Тіні", "Іван був дев'ятнадцятою")]),
             book_id: None,
+            native_voice: Default::default(),
         }
     }
 
@@ -3990,6 +4405,174 @@ mod draft_tests {
         for other in [renamed, unticked, joined] {
             assert_ne!(fingerprint(&other), fingerprint(&d));
         }
+    }
+}
+
+#[cfg(test)]
+mod commercial_tests {
+    use super::*;
+    use crate::ui::licence::scenes;
+
+    fn scene(name: &str) -> AppState {
+        let mut s = AppState::default();
+        scenes().iter().find(|(known, _)| *known == name).expect(name).1(&mut s);
+        s.shell.asked = Some(Vec::new());
+        s
+    }
+
+    fn asked(s: &AppState) -> Vec<(String, Value)> {
+        s.shell.asked.clone().unwrap()
+    }
+
+    fn answer(s: &mut AppState, book: Value) {
+        let id = asked(s).len() as u64;
+        on_engine(s, &EngineMsg::Response { id, result: Ok(book) });
+    }
+
+    fn personal_book(s: &AppState) -> Value {
+        let mut book = serde_json::to_value(linked(s).unwrap()).unwrap();
+        book["language"] = json!("uk");
+        book["voices"] = json!({ "men": "pro", "women": "me" });
+        book["settings"] = json!({
+            "model": "omnivoice", "quality": "fast", "speed": 1.2, "voice_match": 0.5, "expressiveness": 0.3,
+            "output_format": "flac", "m4b": false, "read_titles": false,
+        });
+        book["chapter_list"] = json!([
+            { "index": 0, "title": "One", "words": 2, "status": "done", "text": "Перший розділ" },
+            { "index": 1, "title": "Two", "words": 2, "status": "waiting", "text": "Другий розділ" },
+        ]);
+        book
+    }
+
+    #[test]
+    fn a_commercial_copy_keeps_the_text_and_drops_omnivoice() {
+        let mut s = scene("licence-greyed-books");
+        s.speak.model = "zonos".into();
+        s.shell.voices[1].not_commercial = true;
+        let (id, book) = (linked(&s).unwrap().id.clone(), personal_book(&s));
+        commercial_copy(&mut s);
+        assert_eq!(asked(&s), [("book.get".to_owned(), json!({ "id": id, "text": true }))]);
+        answer(&mut s, book);
+        let d = s.book.draft.as_ref().unwrap();
+        let texts: Vec<_> = d.chapters.iter().map(|c| (c.title.as_str(), c.text.as_str(), c.include)).collect();
+        assert_eq!(texts, [("One", "Перший розділ", true), ("Two", "Другий розділ", true)]);
+        assert_eq!((d.file.title.as_str(), d.file.language.as_str(), &d.book_id), ("Moby-Dick", "uk", &None));
+        assert_eq!(super::super::speak::model(&s), "auto");
+        assert_eq!((s.speak.quality, s.speak.speed, s.speak.voice_match), (protocol::Quality::Fast, 1.2, 0.5));
+        assert_eq!((s.book.m4b, s.book.read_titles, s.book.expressiveness, s.book.voices), (false, false, 0.3, 3));
+        assert_eq!(role_voice(&s, Role::Men).map(|v| v.id.as_str()), Some("pro"), "shown greyed, not swapped");
+        assert!(role_greyed(&s, Role::Men).is_some() && role_greyed(&s, Role::Women).is_none());
+        assert_eq!(start_blocker(&s), Some(t("licence.choose_voice")));
+        assert!(s.book.recent.iter().any(|b| b.id == id), "the Personal book stays");
+        assert!(same_file_book(&s).is_none(), "the copy is a book of its own");
+    }
+
+    #[test]
+    fn a_commercial_copy_is_read_with_the_same_accent() {
+        for (accent, native) in [("native-us", true), ("own", false)] {
+            let mut s = scene("licence-greyed-books");
+            let mut book = personal_book(&s);
+            (book["language"], book["voices"]) = (json!("en"), Value::Null);
+            book["voice_id"] = json!(s.shell.active_voice);
+            let was = &mut book["settings"];
+            (was["language"], was["accent"], was["native_voice"]) = (json!("en"), json!(accent), json!("male"));
+            for v in &mut s.shell.voices {
+                (v.trained, v.language, v.reference_language) = (true, "uk".into(), Some("uk".into()));
+                v.references.clear();
+            }
+            s.shell.zero_shot_vc = true;
+            s.speak.native_accent = !native;
+            commercial_copy(&mut s);
+            answer(&mut s, book);
+            assert_eq!(s.speak.native_accent, native, "{accent}");
+            start(&mut s);
+            let (method, sent) = asked(&s).pop().unwrap();
+            assert_eq!(method, "book.start", "{:?}", start_blocker(&s));
+            let wanted = if native { json!(["native-us", "male"]) } else { json!([null, null]) };
+            assert_eq!(json!([sent["accent"], sent["native_voice"]]), wanted, "{accent}");
+        }
+    }
+
+    #[test]
+    fn a_ukrainian_copy_leaves_the_accent_of_english_alone() {
+        let mut s = scene("licence-greyed-books");
+        let mut book = personal_book(&s);
+        (book["settings"]["language"], book["settings"]["accent"]) = (json!("uk"), json!("own"));
+        s.speak.native_accent = true;
+        commercial_copy(&mut s);
+        answer(&mut s, book);
+        assert!(s.speak.native_accent);
+    }
+
+    #[test]
+    fn the_copy_made_before_is_opened_again() {
+        let mut s = scene("licence-greyed-books");
+        let id = linked(&s).unwrap().id.clone();
+        let source = copy_path(&s.book.draft.as_ref().unwrap().file.path, &id);
+        assert_eq!(copied_from(&source).as_deref(), Some(Path::new("/home/me/Books/Moby-Dick.epub")));
+        assert_eq!(copy_path(&source, "x"), copy_path(Path::new("/home/me/Books/Moby-Dick.epub"), "x"));
+        s.book.recent.push(BookSummary {
+            id: "copy".into(),
+            title: "Moby-Dick".into(),
+            source: source.to_str().map(str::to_owned),
+            licence: licence::label(&s),
+            ..Default::default()
+        });
+        commercial_copy(&mut s);
+        assert_eq!(asked(&s).last().unwrap().1["id"], "copy");
+        let book = json!({ "id": "copy", "title": "Moby-Dick", "licence": licence::label(&s), "chapter_list": [
+            { "index": 0, "title": "One", "words": 1, "status": "done", "text": "One." },
+        ]});
+        answer(&mut s, book);
+        assert_eq!(s.book.draft.as_ref().unwrap().book_id.as_deref(), Some("copy"));
+    }
+
+    #[test]
+    fn a_book_of_the_other_mode_does_not_go_on() {
+        for (name, shown, hidden) in [
+            ("licence-greyed-books", "book-commercial-copy", "book-turn-on-commercial"),
+            ("licence-commercial-book", "book-turn-on-commercial", "book-commercial-copy"),
+        ] {
+            let mut s = scene(name);
+            assert!(read_blocker(&s).is_some(), "{name}");
+            read_book(&mut s);
+            let book = s.book.project.as_mut().unwrap();
+            book.chapter_list[0].path = Some(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml").into());
+            assert!(asked(&s).iter().all(|(method, _)| !method.starts_with("book.")), "{name}: {:?}", asked(&s));
+            let text =
+                rune::text::TextSystem::new(&[crate::NOTO_REGULAR, crate::NOTO_BOLD], ("Noto Sans", "Noto Sans"));
+            let env = rune::runtime::Env::new(true, 1.0);
+            let mut rt = rune::runtime::Runtime::with_text(s, crate::ui::view, (1320.0, 2000.0), env, text);
+            rt.frame(0.0);
+            let all = rt.elements();
+            let has = |key: &str| all.iter().any(|e| e.key.as_deref() == Some(key));
+            assert!(has(shown) && !has(hidden), "{name}");
+            assert!(has("book-play0") && has("book-open-folder") && !has("book-redo0"), "{name}");
+            assert!(all.iter().any(|e| e.key.as_deref().is_some_and(|key| key.starts_with("book-forget-"))), "{name}");
+            let badge = all.iter().any(|e| e.text.as_deref() == Some(&t("licence.made_commercial")));
+            assert_eq!(badge, name == "licence-commercial-book");
+        }
+    }
+
+    #[test]
+    fn a_role_asks_where_its_voice_comes_from() {
+        let mut s = scene("licence-greyed-books");
+        s.shell.voices[1].origin_unknown = true;
+        set_role_voice(&mut s, Role::Narrator, "pro");
+        assert!(asks_origin(&mut s));
+        assert!(asked(&s).is_empty());
+        s.shell.voices[1].origin_unknown = false;
+        assert!(!asks_origin(&mut s));
+    }
+
+    #[test]
+    fn a_book_voice_is_designed_with_a_model_of_the_mode() {
+        let mut s = scene("licence-greyed-books");
+        assert_eq!(role_designer(&s).as_deref(), Some("voxcpm"));
+        s.shell.speech_models.retain(|m| m.id != "voxcpm");
+        assert_eq!((role_designer(&s), generate_blocker(&s)), (None, Some(t("book.gen_no_designer"))));
+        let s = scene("licence-commercial-book");
+        assert_eq!(role_designer(&s).as_deref(), Some("omnivoice"), "Personal mode is as before");
     }
 }
 
@@ -4431,8 +5014,14 @@ mod cast_tests {
         let mut uk = scene_file();
         uk.path = std::env::temp_dir().join("mimvox-test-uk.epub");
         uk.language = "uk".into();
-        s.book.draft =
-            Some(Draft { file: uk.clone(), chapters: vec![], auto: None, before_split: None, book_id: None });
+        s.book.draft = Some(Draft {
+            file: uk.clone(),
+            chapters: vec![],
+            auto: None,
+            before_split: None,
+            book_id: None,
+            native_voice: Default::default(),
+        });
         s.shell.languages = ["en", "uk", "de"]
             .iter()
             .map(|c| crate::engine::protocol::SpeechLanguage {

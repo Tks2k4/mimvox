@@ -189,6 +189,9 @@ impl FormatsState {
     pub fn busy(&self) -> bool {
         !matches!(self.phase, Phase::Idle)
     }
+    pub(super) fn exporting(&self) -> bool {
+        matches!(self.phase, Phase::Exporting { .. } | Phase::Video(_))
+    }
     /// For headless scenes: never touch the settings file.
     pub fn scene_ready(&mut self) {
         self.settings_read = true;
@@ -349,7 +352,7 @@ pub fn on_engine(s: &mut AppState, msg: &EngineMsg) {
         EngineMsg::Exited { .. } => {
             s.formats.list_req = None;
             s.formats.requested = false;
-            if matches!(s.formats.phase, Phase::Exporting { .. } | Phase::Video(_)) {
+            if s.formats.exporting() {
                 end_video(s);
                 s.formats.phase = Phase::Idle;
                 shell::toast(s, Tone::Danger, t("formats.engine_stopped"));
@@ -420,7 +423,7 @@ fn on_video_event(s: &mut AppState, ev: &protocol::Event) {
             end_video(s);
             video_done(s, done);
         }
-        EngineEvent::VideoError { error, .. } => {
+        EngineEvent::VideoError { error, .. } | EngineEvent::JobError { error, .. } => {
             end_video(s);
             if error.code != "cancelled" {
                 shell::toast(s, Tone::Danger, tf("formats.export_failed", &[("why", &video_error_text(&error))]));
@@ -488,12 +491,16 @@ pub fn size_text(bytes: u64) -> String {
     if b >= 1e6 { format!("{:.1} MB", b / 1e6) } else { format!("{:.0} KB", (b / 1e3).max(1.0)) }
 }
 
-pub fn export_button(p: Palette, menu: Menu, grow: bool) -> El {
+pub fn export_button(p: Palette, menu: Menu, grow: bool, refused: Option<String>) -> El {
     let mut b = Button::new(t("formats.export_as_button"))
         .small()
         .icon(&DOWNLOAD)
         .key(menu.anchor.clone())
+        .disabled(refused.is_some())
         .on_press(move |s: &mut AppState| toggle_menu(s, menu.clone()));
+    if let Some(why) = refused {
+        b = b.help(why);
+    }
     if grow {
         b = b.grow();
     }
@@ -969,7 +976,7 @@ pub fn output_format(s: &AppState) -> String {
     if writable(s).iter().any(|(e, _)| e == f) { f.clone() } else { "wav".to_owned() }
 }
 
-fn pick_output(s: &mut AppState, ext: &str) {
+pub fn pick_output(s: &mut AppState, ext: &str) {
     s.formats.output_menu = None;
     s.formats.output = ext.to_owned();
     if !s.shell.scripted() {
@@ -1078,6 +1085,37 @@ pub fn output_overlay(s: &AppState, p: Palette) -> Option<El> {
             .child(glass_edge(p, panel)),
     )
 }
+
+#[cfg(test)]
+pub(super) const ASKED: &[shell::Asked] = &[
+    shell::Asked {
+        what: "an export",
+        ask: |s| s.formats.phase = Phase::Exporting { req: 7, dest: FullPath::full(std::env::temp_dir()).unwrap() },
+        asks: |s| s.formats.busy(),
+        waits: Some("modules.busy_export"),
+    },
+    shell::Asked {
+        what: "a video",
+        ask: |s| {
+            s.formats.phase = Phase::Video(VideoRun {
+                req: 7,
+                job: None,
+                dest: FullPath::full(std::env::temp_dir()).unwrap(),
+                stage: String::new(),
+                pct: 0.0,
+                cancel: false,
+            })
+        },
+        asks: |s| s.formats.busy(),
+        waits: Some("modules.busy_export"),
+    },
+    shell::Asked {
+        what: "the formats",
+        ask: |s| s.formats.list_req = Some(7),
+        asks: |s| s.formats.list_req.is_some(),
+        waits: None,
+    },
+];
 
 #[cfg(test)]
 mod tests {

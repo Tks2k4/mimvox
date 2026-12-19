@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import soundfile as sf
-from mimvox_engine import accent, book, config, narration
+from mimvox_engine import accent, book, config, licence, loudmark, media, narration, watermark
 from mimvox_engine import audio_util as au
 from mimvox_engine.backends import TtsBackend
 from mimvox_engine.registry import EngineError
@@ -156,7 +156,9 @@ def test_reads_a_book(data):
     assert book._chapter_rows(b, st)[1]["segments_path"] == st["chapters"][1]["segments_path"]
 
 
-def test_every_segment_is_watermarked_and_every_chapter_tagged(data, marked):
+@pytest.mark.parametrize("name", ["omnivoice", "chatterbox"])
+def test_every_segment_is_watermarked_and_every_chapter_tagged(data, marked, monkeypatch, name):
+    monkeypatch.setattr(Backend, "name", name)
     bid = make(data)
     run(data, bid)
     _, st = book._load(data, bid)
@@ -164,14 +166,6 @@ def test_every_segment_is_watermarked_and_every_chapter_tagged(data, marked):
     for cs in st["chapters"]:
         with sf.SoundFile(cs["path"]) as f:
             assert f.comment == au.AI_TAG
-
-
-def test_chatterbox_segments_keep_their_own_mark(data, marked):
-    class Chatterbox(Backend):
-        name = "chatterbox"
-
-    run(data, make(data), backend=Chatterbox())
-    assert marked == []
 
 
 class ShortOfRam(Backend):
@@ -493,6 +487,7 @@ def test_start_with_the_ref_of_a_finished_book_starts_nothing(data, starts):
         "chapters": 2,
         "words": first["words"],
         "ref": "pub-1",
+        "licence": None,
         "existing": True,
         "job": None,
         "status": "done",
@@ -659,3 +654,92 @@ def test_a_book_of_0_10_5_is_read_again_after_the_data_folder_moved(tmp_path, mo
     assert not (Path(b["folder"]) / "Test Book.m4b").exists()
     assert not old.exists()
     assert str(tmp_path) not in (book.book_dir(moved, bid) / "state.json").read_text(encoding="utf-8")
+
+
+def chapter_tags(data, bid):
+    b, st = book._load(data, bid)
+    with sf.SoundFile(Path(b["folder"]) / (b["chapters"][0]["file"] + ".wav")) as f:
+        return f.comment, st["chapters"][0]["licence"]
+
+
+@pytest.mark.parametrize(
+    ("before", "after"), [(None, 427193), (427193, None), (427193, 11), (427193, 427193), (None, None)]
+)
+def test_a_resumed_chapter_keeps_the_licence_its_speech_was_made_under(data, monkeypatch, before, after):
+    bid = make(data)
+    real = book._finish_chapter
+
+    def crash(*args):
+        raise Crash
+
+    licence.load(before)
+    monkeypatch.setattr(book, "_finish_chapter", crash)
+    assert run(data, bid).names("crash") == ["crash"]
+    monkeypatch.setattr(book, "_finish_chapter", real)
+    licence.load(after)
+    run(data, bid)
+    assert chapter_tags(data, bid) == (au.ai_tag(before or 0), licence.read_label(before))
+
+
+PAIR = "MVX-0000011, MVX-0427193"
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "label"), [(None, 427193, None), (427193, None, None), (427193, 11, PAIR), (11, 427193, PAIR)]
+)
+def test_a_chapter_made_under_two_licences_names_both_and_is_personal_with_a_personal_part(
+    data, monkeypatch, first, second, label
+):
+    bid = make(data)
+    real = book._commit
+
+    def switch(d, b, st, k, i, *rest):
+        out = real(d, b, st, k, i, *rest)
+        licence.load(second)
+        return out
+
+    licence.load(first)
+    monkeypatch.setattr(book, "_commit", switch)
+    run(data, bid)
+    tag = f"AI-generated with Mimvox, licences {label}" if label else au.AI_TAG
+    assert chapter_tags(data, bid) == (tag, label)
+
+
+def test_a_book_finished_under_another_licence_is_licensed_and_exported(data, tmp_path, monkeypatch):
+    if not (media.ffmpeg_path() and media.ffprobe_path()):
+        pytest.skip("needs ffmpeg")
+    monkeypatch.setattr(loudmark, "_TEMPOS", [])
+    bid = make(data)
+    real = book._commit
+
+    def switch(d, b, st, k, i, *rest):
+        out = real(d, b, st, k, i, *rest)
+        licence.load(12)
+        return out
+
+    licence.load(11)
+    monkeypatch.setattr(book, "_commit", switch)
+    run(data, bid)
+    b, st = book._load(data, bid)
+    assert {cs["licence"] for cs in st["chapters"]} == {"MVX-0000011, MVX-0000012", "MVX-0000012"}
+    m4b = book._make_m4b(data, bid, b, st)
+    tag = "AI-generated with Mimvox, licences MVX-0000011, MVX-0000012"
+    for source in (st["chapters"][0]["path"], m4b):
+        assert media.own_tag(source) == tag
+        out = media.audio_export(
+            JobCtx(str(data.root)), {"path": str(source), "format": "flac", "dest": str(tmp_path / "a.flac")}
+        )
+        assert media.own_tag(out["path"]) == tag
+        found = watermark._check(Path(source), threading.Event(), lambda *_: None)
+        assert (found["found"], found["readable"], found["licence"]) == (True, False, None)
+        assert found["tag"] == "MVX-0000011, MVX-0000012"
+    assert media.joined_tag(cs["path"] for cs in st["chapters"]) == tag
+
+
+def test_a_book_from_before_the_licence_reads_as_personal(data):
+    bid = make(data)
+    run(data, bid)
+    st = book._load(data, bid)[1]
+    for cs in st["chapters"]:
+        cs.pop("licence")
+    assert book._chapters_licences(st) == ()

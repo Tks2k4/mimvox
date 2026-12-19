@@ -1,4 +1,5 @@
 use super::components::{Button, Tone, badge, icons};
+use super::licence::{self, Item};
 use super::setuprun::{self, COMPONENTS, Component, SPEECH_MODELS};
 use super::shell::{self, EngineStatus};
 use super::theme::{Palette, radius, ty};
@@ -36,27 +37,58 @@ pub fn reset(s: &mut AppState) {
     setuprun::ask_sizes_again(s);
 }
 
-/// Changing a part restarts the engine, which would end what it is doing.
-fn busy_reason(s: &AppState) -> Option<String> {
+/// Changing a part or the mode restarts the engine, which would end what it is doing.
+pub(super) fn busy_reason(s: &AppState) -> Option<String> {
+    busy_job(s).or_else(|| (!matches!(s.shell.engine, EngineStatus::Ready { .. })).then(|| t("modules.busy_engine")))
+}
+
+pub(super) fn busy_job(s: &AppState) -> Option<String> {
     if setuprun::running(s) {
         Some(t("modules.busy_setup"))
     } else if s.book.running() {
         Some(t("modules.busy_book"))
-    } else if s.speak.is_generating() {
+    } else if s.speak.is_generating() || super::design::generating(s) || super::book::making_voice(s) {
         Some(t("modules.busy_speech"))
     } else if super::train::is_training(s) {
         Some(t("modules.busy_training"))
     } else if s.redub.busy() {
         Some(t("modules.busy_redub"))
-    } else if !matches!(s.shell.engine, EngineStatus::Ready { .. }) {
-        Some(t("modules.busy_engine"))
+    } else if super::book::finding_speakers(s) {
+        Some(t("modules.busy_finding"))
+    } else if s.formats.exporting() {
+        Some(t("modules.busy_export"))
+    } else if super::voiceimport::busy(s) {
+        Some(t("modules.busy_import"))
+    } else if s.voices.refclip.media.busy() {
+        Some(t("modules.busy_clip"))
+    } else if s.record.busy() {
+        Some(t("modules.busy_record"))
+    } else if super::book::opening(s) {
+        Some(t("modules.busy_opening"))
+    } else if s.modules.toggle_req.is_some() {
+        Some(t("modules.busy_part"))
+    } else if saving(s) {
+        Some(t("modules.busy_saving"))
+    } else if super::check::busy(s) {
+        Some(t("modules.busy_check"))
+    } else if s.api.hub.working() {
+        Some(t("modules.busy_api"))
     } else {
         None
     }
 }
 
+fn saving(s: &AppState) -> bool {
+    super::design::saving(s)
+        || super::voices::saving(s)
+        || super::refclip::saving(s)
+        || super::train::saving(s)
+        || super::book::saving(s)
+        || super::trash::busy(s)
+}
+
 fn set_on(s: &mut AppState, id: &'static str, on: bool) {
-    if busy_reason(s).is_some() || s.modules.toggle_req.is_some() {
+    if busy_reason(s).is_some() {
         return;
     }
     if let Some(r) = shell::request(s, "components.set", json!({ "id": id, "on": on })) {
@@ -73,6 +105,9 @@ fn remove(s: &mut AppState, id: &'static str) {
 }
 
 pub fn on_engine(s: &mut AppState, msg: &EngineMsg) {
+    if matches!(msg, EngineMsg::Exited { .. }) {
+        s.modules.toggle_req = None;
+    }
     let EngineMsg::Response { id, result } = msg else { return };
     let Some((_, name, on)) = s.modules.toggle_req.filter(|(r, _, _)| r == id) else { return };
     s.modules.toggle_req = None;
@@ -152,16 +187,20 @@ fn offered(s: &AppState, id: &str) -> bool {
 fn module_row(s: &AppState, p: Palette, c: &'static Component) -> El {
     let id = c.id;
     let state = status(s, id);
-    let blocked = busy_reason(s).is_some() || s.modules.toggle_req.is_some();
+    let blocked = busy_reason(s).is_some();
+    let why = licence::personal_only(s, Item::Module(id));
+    let same_use = |m: &str| why.is_some() || licence::personal_only(s, Item::Module(m)).is_none();
     let last_model = SPEECH_MODELS.contains(&id)
         && state == Status::On
-        && SPEECH_MODELS.iter().filter(|m| status(s, m) == Status::On).count() == 1;
+        && SPEECH_MODELS.iter().filter(|m| same_use(m) && status(s, m) == Status::On).count() == 1;
     let (word, tone) = match state {
         Status::On => (t("modules.on"), Tone::Success),
         Status::Off => (t("modules.off"), Tone::Warning),
         Status::Missing => (t("modules.missing"), Tone::Neutral),
     };
-    let info = col()
+    let dim = if why.is_some() { 0.42 } else { 1.0 };
+    let status_badge = if why.is_some() { licence::personal_badge(p) } else { badge(p, &word, tone) };
+    let mut info = col()
         .grow(1.0)
         .min_w(0.0)
         .gap(2.0)
@@ -169,14 +208,24 @@ fn module_row(s: &AppState, p: Palette, c: &'static Component) -> El {
             row()
                 .gap(8.0)
                 .center_y()
-                .child(text(c.label()).font(ty::LABEL).color(p.text))
-                .child(badge(p, &word, tone))
+                .child(text(c.label()).font(ty::LABEL).color(p.text).opacity(dim))
+                .child(status_badge)
                 .children(
                     setuprun::measured(s, id).map(|gb| text(format!("{gb} GB")).font(ty::CAPTION).color(p.text_faint)),
                 ),
         )
-        .child(text(c.what()).font(ty::CAPTION).color(p.text_dim).wrap())
+        .child(text(c.what()).font(ty::CAPTION).color(p.text_dim).opacity(dim).wrap())
         .children(last_model.then(|| text(t("modules.last_model")).font(ty::CAPTION).color(p.text_faint).wrap()));
+    if let Some(why) = &why {
+        info = info
+            .key(format!("module-greyed-{id}"))
+            .role("group")
+            .label(c.label())
+            .aria_disabled(true)
+            .focusable(true)
+            .help(why.clone())
+            .child(text(why.clone()).font(ty::CAPTION).color(p.text_dim).wrap().a11y_hidden());
+    }
     // Turn off / Remove and the delete confirmation swap at once: cross-fading, both sets overlapped and overflowed.
     let mut actions = row().key(format!("module-actions-{id}")).gap(8.0).center_y().instant_changes();
     if s.modules.confirm_remove == Some(id) {
@@ -198,6 +247,7 @@ fn module_row(s: &AppState, p: Palette, c: &'static Component) -> El {
             );
     } else {
         match state {
+            Status::Missing if why.is_some() => {}
             Status::Missing => {
                 actions = actions.child(
                     Button::new(t("modules.install"))
@@ -212,14 +262,14 @@ fn module_row(s: &AppState, p: Palette, c: &'static Component) -> El {
             Status::On | Status::Off => {
                 let on = state == Status::Off;
                 actions = actions
-                    .child(
+                    .children(why.is_none().then(|| {
                         Button::new(if on { t("modules.turn_on") } else { t("modules.turn_off") })
                             .icon(&icons::POWER)
                             .key(format!("module-toggle-{id}"))
                             .disabled(blocked || last_model)
                             .on_press(move |s| set_on(s, id, on))
-                            .build(p),
-                    )
+                            .build(p)
+                    }))
                     .child(
                         Button::new(t("modules.remove"))
                             .icon(&icons::TRASH)
@@ -261,6 +311,14 @@ pub fn demo_confirm_remove(s: &mut AppState, id: &'static str) {
 }
 
 #[cfg(test)]
+pub(super) const ASKED: &[shell::Asked] = &[shell::Asked {
+    what: "a part",
+    ask: |s| s.modules.toggle_req = Some((7, "zonos", true)),
+    asks: |s| s.modules.toggle_req.is_some(),
+    waits: Some("modules.busy_part"),
+}];
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::onboarding::DeviceInfo;
@@ -273,5 +331,26 @@ mod tests {
             assert_eq!(offered(&s, "better_noise_removal"), offered_there, "{backend}");
             assert!(offered(&s, "music_removal"));
         }
+    }
+
+    #[test]
+    fn a_module_switch_waits_like_a_mode_switch() {
+        let mut s = AppState::default();
+        s.shell.set_engine(EngineStatus::Ready { device: None, tts: None, rvc: None });
+        s.shell.asked = Some(Vec::new());
+        let asked = |s: &AppState| s.shell.asked.as_ref().unwrap().len();
+        for work in shell::all_asked().filter(|work| work.waits.is_some()) {
+            (work.ask)(&mut s);
+            set_on(&mut s, "zonos", true);
+            assert_eq!(asked(&s), 0, "{}", work.what);
+            shell::restart_engine(&mut s);
+            s.shell.set_engine(EngineStatus::Ready { device: None, tts: None, rvc: None });
+        }
+        set_on(&mut s, "zonos", true);
+        set_on(&mut s, "dots", true);
+        assert_eq!(asked(&s), 1, "one at a time");
+        on_engine(&mut s, &EngineMsg::Response { id: 1, result: Ok(json!({})) });
+        assert_eq!(s.shell.engine_starts.len(), shell::all_asked().filter(|work| work.waits.is_some()).count() + 1);
+        assert_eq!(s.shell.toasts.len(), 1, "the part is on");
     }
 }

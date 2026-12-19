@@ -249,6 +249,7 @@ async def train_start(ctx: Context, params: dict[str, Any]) -> dict[str, Any]:
     voice_dir = Path(ctx.data_dir) / "voices" / voice_id
     if not await aio.run_io((voice_dir / "voice.json").is_file):
         raise EngineError("not_found", t("voices.gone"), f"voice {voice_id!r} does not exist")
+    await voices.check_commercial(config.data_dir(ctx), voice_id)
     paused = await aio.run_io(_paused_info, ctx, voice_id)
     if paused is not None and not restart:
         raise EngineError(
@@ -266,6 +267,7 @@ async def train_resume(ctx: Context, params: dict[str, Any]) -> dict[str, Any]:
     voice_dir = Path(ctx.data_dir) / "voices" / voice_id
     if not await aio.run_io((voice_dir / "voice.json").is_file):
         raise EngineError("not_found", t("voices.gone"), f"voice {voice_id!r} does not exist")
+    await voices.check_commercial(config.data_dir(ctx), voice_id)
     paused = await aio.run_io(_paused_info, ctx, voice_id)
     if paused is None:
         raise EngineError("bad_request", t("training.no_paused"))
@@ -562,6 +564,7 @@ async def _train(
             applog.write(f"[plan] resume: skip_prepare={skip_prepare} start_epoch={start_epoch}\n")
 
         sig = await aio.run_io(_dataset_sig, voice_dir / "dataset")
+        origin = voices.shared_origin(await aio.run_io(voices.part_origins, voice_dir))
         await aio.run_io(
             _set_meta,
             ctx,
@@ -702,6 +705,7 @@ async def _train(
         rvc_dir = voice_dir / "rvc"
         await aio.run_io(_atomic_copy, pth, rvc_dir / "model.pth")
         await aio.run_io(_atomic_copy, index, rvc_dir / "model.index")
+        await aio.run_io(voices.set_origin, voice_dir, voices.MODEL, origin)
         await aio.run_io(
             _set_meta,
             ctx,

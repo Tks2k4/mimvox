@@ -62,7 +62,8 @@ const ENGINE_CALL: &str = "Call any Mimvox engine method through the API's /rpc 
 everything the app can do. Method families: hello, components.set, engine.language; voices.* (list, create, rename, \
 delete, import, export, warm, reference_candidates, set_reference, add_reference, remove_reference, \
 reference_from_media, media_cancel, clear_media, design, design_cancel, design_takes, design_delete); media.combine; \
-video.export, video.cancel, subtitles.export; presets.list; text.analyze, text.import, text.language, text.stress; \
+video.export, video.cancel, subtitles.export; watermark.read (whose licence made a file), watermark.cancel; \
+presets.list; text.analyze, text.import, text.language, text.stress; \
 recording.check, recording.live; dataset.add, dataset.remove, dataset.summary, dataset.clean; train.start, train.pause, \
 train.resume, train.cancel; tts.generate, tts.cancel, tts.languages; outputs.list, outputs.play, outputs.delete; \
 formats.list, audio.export; book.cast, book.cast_status, book.cast_cancel, book.start, book.add, book.settings (the \
@@ -764,7 +765,7 @@ pub struct CreateVoiceArgs {
 pub struct ManageVoiceArgs {
     /// Voice id or name (case-insensitive).
     pub voice: String,
-    /// rename (name, language or both), delete, or export as a bundle.
+    /// rename (name, language, book_role or designed_by), delete, or export as a bundle.
     pub action: VoiceAction,
     /// rename: the new name.
     #[serde(default)]
@@ -775,6 +776,10 @@ pub struct ManageVoiceArgs {
     /// rename, a book's voice: the lines it reads, narrator, men or women.
     #[serde(default)]
     pub book_role: Option<BookRole>,
+    /// rename, a voice with origin_unknown, which Commercial mode refuses (reason voice_origin_unknown) until it is
+    /// answered: none when it is the user's own recording, unknown when a model made it. Ask the user, do not guess.
+    #[serde(default)]
+    pub designed_by: Option<VoiceOrigin>,
     /// export: absolute path of the bundle on the API's machine (replaced when it exists); default:
     /// <data>/tmp/export/, which download_file serves until the engine restarts.
     #[serde(default)]
@@ -963,6 +968,13 @@ impl BookRole {
             Self::Women => "women",
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum VoiceOrigin {
+    None,
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
@@ -1953,8 +1965,13 @@ impl Mimvox {
         let id = voice["id"].clone();
         match args.action {
             VoiceAction::Rename => {
-                if args.name.is_none() && args.language.is_none() && args.book_role.is_none() {
-                    return Err(ApiError::new("bad_request", "rename needs a name, a language or a book_role"));
+                if args.name.is_none()
+                    && args.language.is_none()
+                    && args.book_role.is_none()
+                    && args.designed_by.is_none()
+                {
+                    let message = "rename needs a name, a language, a book_role or designed_by";
+                    return Err(ApiError::new("bad_request", message));
                 }
                 let mut params = json!({ "id": id });
                 put(
@@ -1963,6 +1980,7 @@ impl Mimvox {
                         ("name", args.name.map(Value::from)),
                         ("language", args.language.map(Value::from)),
                         ("book_role", args.book_role.map(|r| json!(r.as_str()))),
+                        ("designed_by", args.designed_by.map(|o| json!(o))),
                     ],
                 );
                 Ok(ok(self.api.rpc("voices.rename", params).await?))
@@ -2588,7 +2606,9 @@ impl Mimvox {
 
     #[tool(
         description = "List the cloned voices: id, name, language (the one it was recorded in), dataset minutes, \
-                       whether it is trained, per-language reference clips.",
+                       whether it is trained, per-language reference clips, not_commercial (Commercial mode \
+                       refuses it) and origin_unknown (Commercial mode refuses it until manage_voice rename with \
+                       designed_by says where it comes from).",
         annotations(read_only_hint = true)
     )]
     async fn list_voices(&self) -> Result<CallToolResult, ErrorData> {
@@ -2864,7 +2884,9 @@ impl Mimvox {
     }
 
     #[tool(
-        description = "Rename a voice (a new name, or the language it was recorded in), delete it with its \
+        description = "Rename a voice (a new name, or the language it was recorded in) or say where it comes from \
+                       (designed_by, when Commercial mode refuses it with reason voice_origin_unknown, whose detail \
+                       is the voice's id: ask the user, then rename with designed_by), delete it with its \
                        recordings, reference and training, or export it as a voice bundle (.mimvoice: what it needs \
                        to speak on another computer, which create_voice with bundle imports). export answers the \
                        bundle's path with a mimvox://file/ link for download_file.",

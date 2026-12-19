@@ -65,12 +65,14 @@ pub struct AppState {
     pub history: crate::ui::history::HistoryState,
     pub update: crate::ui::update::UpdateState,
     pub setup: crate::ui::setuprun::SetupRunState,
+    pub licence: crate::ui::licence::LicenceState,
     pub modules: crate::ui::modules::ModulesState,
     pub settings: crate::ui::settings::SettingsState,
+    pub check: crate::ui::check::CheckState,
     pub api: crate::ui::api::ApiState,
     pub voiceimport: crate::ui::voiceimport::ImportState,
     pub design: crate::ui::design::DesignState,
-    pub waitlist: crate::ui::waitlist::WaitlistState,
+    pub offer: crate::ui::offer::OfferState,
 }
 
 impl Default for AppState {
@@ -108,12 +110,14 @@ impl Default for AppState {
             history: Default::default(),
             update: Default::default(),
             setup: Default::default(),
+            licence: Default::default(),
             modules: Default::default(),
             settings: Default::default(),
+            check: Default::default(),
             api: Default::default(),
             voiceimport: Default::default(),
             design: Default::default(),
-            waitlist: Default::default(),
+            offer: crate::ui::offer::OfferState::new(),
         }
     }
 }
