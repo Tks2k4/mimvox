@@ -26,6 +26,7 @@ class SynthParams:
     warm_up: bool = False  # never moves the model to the processor
     reference_text: str | None = None
     style: str | None = None  # a style mark the model uses, for the whole text
+    timbre: str | Path | None = None  # dots.tts: speak in this clip's voice, with the reference's pronunciation
 
 
 class TtsBackend(abc.ABC):
@@ -43,6 +44,10 @@ class TtsBackend(abc.ABC):
     @abc.abstractmethod
     async def synthesize(self, text: str, lang: str, reference: str, params: SynthParams) -> str:
         """Write a WAV to ``params.out_path`` and return its path; ``EngineError("not_ready")`` when not loaded."""
+
+    def designers(self, lang: str) -> tuple[TtsBackend, ...]:
+        """The models it needs to make a voice that speaks ``lang``, itself first; empty when it cannot."""
+        return (self,) if self.designs and lang in self.languages else ()
 
     async def design(self, text: str, lang: str, description: str, out_path: str | Path) -> str:
         """Speak ``text`` in a new voice made from ``description``, with no reference clip; returns the WAV path."""
@@ -110,12 +115,26 @@ def _quality() -> dict[str, Any]:
     return json.loads((Path(__file__).parent / "voice_quality.json").read_text(encoding="utf-8"))
 
 
-def quality(backend: TtsBackend) -> dict[str, str]:
-    """Language -> ``good``, ``fair`` or ``weak``; a language that was not measured is left out."""
+def _statuses(readers: dict[str, TtsBackend]) -> dict[str, str]:
     measured = {
-        lang: _quality()["languages"].get(lang, {}).get(backend.name, {}).get("status") for lang in backend.languages
+        lang: _quality()["languages"].get(lang, {}).get(b.name, {}).get("status") for lang, b in readers.items()
     }
     return {lang: status for lang, status in sorted(measured.items()) if status not in (None, "not_measured")}
+
+
+def quality(backend: TtsBackend) -> dict[str, str]:
+    """Language -> ``good``, ``fair`` or ``weak``; a language that was not measured is left out."""
+    return _statuses(dict.fromkeys(backend.languages, backend))
+
+
+def design_readers(backend: TtsBackend) -> dict[str, TtsBackend]:
+    """Language -> the model that reads it in a voice ``backend`` designs, installed or not; none the licence blocks."""
+    found = {lang: backend.designers(lang) for lang in sorted(names.NAMES)}
+    return {lang: ms[-1] for lang, ms in found.items() if ms and not any(m.blocked() for m in ms[1:])}
+
+
+def design_quality(backend: TtsBackend) -> dict[str, str]:
+    return _statuses(design_readers(backend))
 
 
 def speed(backend: TtsBackend) -> float:
@@ -134,6 +153,22 @@ def _rank(backend: TtsBackend, lang: str) -> tuple[int, bool, float]:
 
 def best_first(found: list[TtsBackend], lang: str) -> list[TtsBackend]:
     return sorted((b for b in found if lang in b.languages), key=lambda b: _rank(b, lang))
+
+
+def missing_designers(backend: TtsBackend, lang: str, exact_stress: bool = True) -> list[TtsBackend]:
+    """HolosTTS with ``exact_stress`` reads Ukrainian in place of the model that would."""
+    missing = [b for b in backend.designers(lang) if b.blocked() or b.status() == "missing"]
+    holos = by_name("holos") if lang == "uk" and exact_stress else None
+    return [b for b in missing if b is backend] if holos and holos.status() != "missing" else missing
+
+
+def design_languages(backend: TtsBackend) -> list[str]:
+    """What a voice an installed model designs can speak with the other models installed now."""
+    return sorted(x for x in names.NAMES if backend.designers(x) and set(missing_designers(backend, x)) <= {backend})
+
+
+def best_designers(found: list[TtsBackend], lang: str) -> list[TtsBackend]:
+    return sorted((b for b in found if b.designers(lang)), key=lambda b: _rank(b, lang))
 
 
 def for_language(lang: str, skip: tuple[str, ...] = ()) -> TtsBackend | None:
@@ -156,13 +191,14 @@ def commercial_advice(lang: str, design: bool = False) -> str | None:
     mode."""
     if not licence.commercial():
         return None
-    usable = [b for b in all_backends() if b.name != "holos" and not b.blocked() and (b.designs or not design)]
-    best = best_first(usable, lang)
+    usable = [b for b in all_backends() if b.name != "holos" and not b.blocked()]
+    best = best_designers(usable, lang) if design else best_first(usable, lang)
     language = names.name(lang)
     if not best:
         return t("licence.no_design", language=language) if design else t("licence.no_model", language=language)
     if design:
-        return t("licence.install_design", model=best[0].label, language=language)
+        needed = " + ".join(b.label for b in missing_designers(best[0], lang))
+        return t("licence.install_design", model=needed or best[0].label, language=language)
     return t("licence.install", model=best[0].label, language=language)
 
 

@@ -16,8 +16,9 @@ from typing import Any
 import numpy as np
 import soundfile as sf
 
-from . import aio, backends, config, dubmix, licence, pathcheck, reflang, tts, watermark
-from .backends import SynthParams, names
+from . import accent, aio, backends, config, dubmix, licence, pathcheck, reflang, tts, watermark
+from .backends import SynthParams, names, native
+from .backends.clone import DOTS
 from .backends.holos import HOLOS
 from .backends.omnivoice import OMNIVOICE
 from .i18n import t
@@ -36,26 +37,33 @@ DESCRIPTION_MAX = 400
 LOUDNESS = -23.0
 LOUDNESS_RANGE = (-40.0, -10.0)
 PEAK_DBFS = -1.0
+# What a voice says in English before dots.tts speaks another language in it.
+TIMBRE_TEXT = (
+    "Every morning I walk down to the harbour and watch the boats come in. The air smells of salt and fresh bread, and "
+    "for a little while nothing else matters."
+)
 # VoxCPM2's hum stood 11-15 dB over the neighbouring bands in 3 takes of 11; the other 8 at most 8 dB.
 HUM_DB = 10.0
 
 _running: list[asyncio.Task[dict[str, Any]] | None] = [None]
 
 
-def _designer(model: Any, lang: str) -> backends.TtsBackend:
+def _designer(model: Any, lang: str, exact: bool = True) -> backends.TtsBackend:
     if model in (None, "", "auto"):
-        found = backends.best_first([b for b in backends.selectable() if b.designs], lang)
-        if found:
-            return found[0]
+        found = [b for b in backends.selectable() if not backends.missing_designers(b, lang, exact)]
+        if best := backends.best_designers(found, lang):
+            return best[0]
         raise EngineError(
             "not_ready",
             backends.commercial_advice(lang, design=True)
             or t("design.no_model_for_language", language=names.name(lang)),
         )
-    backend = tts.named_model(model, lang)
+    backend = tts.named_model(model, lang, design=True)
     if not backend.designs:
         labels = " or ".join(b.label for b in backends.all_backends() if b.designs and not b.blocked())
         raise EngineError("bad_request", t("design.model_cannot_design", model=backend.label, models=labels))
+    if missing := backends.missing_designers(backend, lang, exact):
+        raise EngineError("not_ready", t("tts.model_not_installed", model=missing[0].label))
     return backend
 
 
@@ -200,12 +208,12 @@ async def voices_design(ctx: Context, params: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(lang, str) or not lang.strip():
         raise EngineError("bad_request", "'language' must be a language code such as \"en\"")
     lang = lang.strip().lower()
-    backend = _designer(params.get("model"), lang)
-    text = _text(params, "text", None, required=True)
-    description = _text(params, "description", DESCRIPTION_MAX, required=False)
     exact = params.get("exact_stress", True)
     if not isinstance(exact, bool):
         raise EngineError("bad_request", "'exact_stress' must be true or false")
+    backend = _designer(params.get("model"), lang, exact)
+    text = _text(params, "text", None, required=True)
+    description = _text(params, "description", DESCRIPTION_MAX, required=False)
     loudness = params.get("loudness", LOUDNESS)
     low, high = LOUDNESS_RANGE
     if isinstance(loudness, bool) or not isinstance(loudness, (int, float)) or not low <= loudness <= high:
@@ -268,6 +276,25 @@ def hum_db(path: Path) -> float:
     return float(max(over))
 
 
+def _read_by_holos_only(backend: backends.TtsBackend, lang: str) -> bool:
+    return DOTS in backend.designers(lang) and DOTS.status() == "missing"
+
+
+async def _speak(backend: backends.TtsBackend, text: str, lang: str, description: str, out: Path) -> str:
+    if DOTS not in backend.designers(lang):
+        return await backend.design(text, lang, description, out)
+    if _read_by_holos_only(backend, lang):
+        return await backend.design(TIMBRE_TEXT, "en", description, out)
+    timbre = Path(await backend.design(TIMBRE_TEXT, "en", description, out.with_name("timbre.wav")))
+    try:
+        await aio.run_io(level, timbre, LOUDNESS)
+        clip = native.nearest(lang, await aio.run_io(accent.clip_f0, timbre))
+        params = SynthParams(out_path=out, reference_text=clip.text, timbre=timbre)
+        return await DOTS.synthesize(text, lang, str(clip.path), params)
+    finally:
+        await aio.run_io(timbre.unlink, missing_ok=True)
+
+
 async def _make(
     ctx: Context,
     backend: backends.TtsBackend,
@@ -284,13 +311,15 @@ async def _make(
         # made again. Whisper checks only OmniVoice: beside VoxCPM2 it finds no room on a 12 GB card.
         score = None
         for attempt in range(1, TRIES + 1):
-            designed = Path(await backend.design(text, lang, description, take / "voice.wav"))
+            designed = Path(await _speak(backend, text, lang, description, take / "voice.wav"))
             if backend is OMNIVOICE:
                 score = said(text, await _hear(designed))
                 if score >= CLEAR:
                     break
                 log.warning("design take %d of %d is not clear (%.2f of the text heard)", attempt, TRIES, score)
                 continue
+            if DOTS in backend.designers(lang) and not _read_by_holos_only(backend, lang):
+                break
             hum = await aio.run_io(hum_db, designed)
             if hum < HUM_DB:
                 break
@@ -301,6 +330,8 @@ async def _make(
         await watermark.mark(designed)
         heard = designed
         stressed = lang == "uk" and exact and await _exact_stress(ctx, data, text, designed, take / "speech.wav")
+        if not stressed and _read_by_holos_only(backend, lang):
+            raise EngineError("not_ready", t("tts.model_not_installed", model=DOTS.label))
         if stressed:
             heard = take / "speech.wav"
             await aio.run_io(level, heard, loudness)
@@ -313,6 +344,7 @@ async def _make(
             "model": backend.name,
             "licence": licence.label(licence.number()) if licence.commercial() else None,
             "language": lang,
+            "reference_language": "en" if _read_by_holos_only(backend, lang) else lang,
             "description": description,
             "text": text,
             "exact_stress": bool(stressed),
