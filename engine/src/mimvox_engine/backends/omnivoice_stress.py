@@ -17,6 +17,8 @@ _APOS = "'’ʼ"
 _PLUS = re.compile(r"(?:(?<=[" + _CYR + _APOS + r"])|(?<![\w+]))\+(?=[" + _VOWELS + r"])")
 _SPACING_ACUTE = re.compile(r"(?<=[" + _VOWELS + r"])[´ˊ]")
 _MARKED = re.compile(r"[" + _CYR + _APOS + r"\0\u0301]+")
+_RUN = re.compile(r"[" + _CYR + _APOS + r"+\u0301´ˊ]+")
+_UPPER_VOWELS = set(_VOWELS) - set(_VOWELS.lower())
 _WORD = re.compile(r"[" + _CYR + r"\u0301]+(?:[" + _APOS + r"][" + _CYR + r"\u0301]+)*")
 
 _dict = None
@@ -28,7 +30,7 @@ def _mark(word, i):
     return word[:i] + word[i].upper() + word[i + 1 :]
 
 
-def _convert(word):
+def _convert(word, *, lower):
     r"""Marks in ``word`` are U+0301 after a vowel or "\\0" before one."""
     plain, stressed = [], []
     for i, c in enumerate(word):
@@ -41,6 +43,8 @@ def _convert(word):
         else:
             plain.append(c)
     text = "".join(plain)
+    if lower and stressed and text.isupper():
+        text = text.lower()
     if not stressed or text.isupper():  # a word in capitals cannot show an upper-case mark
         return text
     for k in sorted(set(stressed), reverse=True):
@@ -48,15 +52,34 @@ def _convert(word):
     return text
 
 
-def user_marks(text, lang):
+def user_marks(text, lang, *, lower=False):
     text = text.replace(_GRAVE, "")
     if lang not in KEEP:
         return text.replace(ACUTE, "")
     text = _PLUS.sub("\0", text)
     text = _SPACING_ACUTE.sub(ACUTE, text).replace("´", "'").replace("ˊ", "'")
     if ACUTE in text or "\0" in text:
-        text = _MARKED.sub(lambda m: _convert(m.group()), text).replace("\0", "")
+        text = _MARKED.sub(lambda m: _convert(m.group(), lower=lower), text).replace("\0", "")
     return text
+
+
+def _inner_capitals(text, vowel):
+    def run(m):
+        w = m.group()
+        if not any(c.islower() for c in w):
+            return w
+        first = next(i for i, c in enumerate(w) if c.isalpha())
+        return w[: first + 1] + "".join(vowel(c) if c in _UPPER_VOWELS else c for c in w[first + 1 :])
+
+    return _RUN.sub(run, text)
+
+
+def lower_capitals(text):
+    return _inner_capitals(text, str.lower)
+
+
+def capitals_to_acute(text):
+    return _inner_capitals(text, lambda c: c.lower() + ACUTE)
 
 
 def _load():
