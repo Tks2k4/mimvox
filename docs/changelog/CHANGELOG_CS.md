@@ -4,6 +4,15 @@
 
 * **Už žádné falešné „nedostatek volné paměti RAM“ na Linuxu:** model se zastavil při načítání, když na paměť čekal jiný
   program, i když volné paměti bylo dost. Mimvox teď model zastaví, jen když na paměť čeká sám Mimvox.
+* **Qwen3-TTS, další hlasový model:** klonuje váš hlas v deseti jazycích (němčina, angličtina, španělština,
+  francouzština, italština, japonština, korejština, portugalština, ruština a čínština) a v Návrhu vytváří nové hlasy
+  podle vašich vlastních slov. Je-li nainstalovaný i dots.tts, mluví tyto hlasy všemi 70 jazyky. Funguje v komerčním
+  režimu. Nainstalujete ho v **Nastavení** > **Moduly**.
+* **Styl ukazuje jen to, co funguje:** Výraznost a Kvalita se už nezobrazují u hlasového modelu, který je nepoužívá.
+* **Návrh přečte nejvýše 30 sekund:** v delším textu se hlas měnil a modely přidávaly vlastní zvuky. Návrh teď žádá
+  kratší text; dlouhé texty hlasem, který si ponecháte, čte Řeč.
+* **Návrh s dots.tts přečte nejvýše 12 sekund:** v delším textu se dots.tts často zastavil před koncem. Kde jazyk čte
+  dots.tts, žádá teď Návrh text nejvýše na 12 sekund řeči.
 
 ## 0.13.3
 

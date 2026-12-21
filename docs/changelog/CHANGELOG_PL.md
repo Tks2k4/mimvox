@@ -5,6 +5,16 @@
 * **Koniec z fałszywym „za mało wolnej pamięci RAM” na Linuksie:** model zatrzymywał się podczas wczytywania, gdy na
   pamięć czekał inny program, nawet przy dużej ilości wolnej pamięci. Teraz Mimvox zatrzymuje model tylko wtedy, gdy na
   pamięć czeka sam Mimvox.
+* **Qwen3-TTS, kolejny model głosu:** klonuje twój głos w dziesięciu językach (niemiecki, angielski, hiszpański,
+  francuski, włoski, japoński, koreański, portugalski, rosyjski i chiński), a w zakładce Tworzenie robi nowe głosy z
+  opisu twoimi słowami. Gdy zainstalowany jest też dots.tts, te głosy mówią we wszystkich 70 językach. Działa w trybie
+  komercyjnym. Zainstalujesz go w **Ustawienia** > **Moduły**.
+* **Styl pokazuje tylko to, co działa:** Ekspresja i Jakość nie pojawiają się już przy modelu głosu, który ich nie
+  używa.
+* **Tworzenie czyta do 30 sekund:** w dłuższym tekście głos się zmieniał, a modele dodawały własne dźwięki. Tworzenie
+  prosi teraz o krótszy tekst; długie teksty głosem, który zachowasz, czyta Mowa.
+* **Tworzenie z dots.tts czyta do 12 sekund:** w dłuższym tekście dots.tts często zatrzymywał się przed końcem. Tam,
+  gdzie język czyta dots.tts, Tworzenie prosi teraz o tekst do 12 sekund mowy.
 
 ## 0.13.3
 
