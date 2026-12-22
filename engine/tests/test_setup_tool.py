@@ -969,6 +969,23 @@ def test_the_omniasr_model_is_fetched_whole(tmp_path, monkeypatch):
     assert sorted(fetched) == sorted(name for name, _size, _sha in setup.OMNIASR_FILES)
 
 
+def test_the_track_splitting_models_are_installed_only_when_asked(tmp_path, monkeypatch):
+    fetched = fetch_names(monkeypatch)
+    s = make(tmp_path / "data", gpu=setup.Gpu("cuda"))
+    s.resolve_components(setup.parse_args([]))
+    assert "tracks" not in s.components
+    s.resolve_components(setup.parse_args(["--add", "tracks"]))
+    assert "tracks" in s.components and not s.step_present("tracks")
+    s.tracks_model()
+    assert s.step_present("tracks")
+    assert len(fetched) == len(setup.TRACKS_FILES) == 5
+    (s.models_dir / "mossformer2" / "last_best_checkpoint.pt").unlink()
+    fetched.clear()
+    assert not s.step_present("tracks")
+    s.tracks_model()
+    assert fetched == ["last_best_checkpoint.pt"]
+
+
 def test_the_better_noise_removal_model_is_the_gpu_checkpoint_only(tmp_path, monkeypatch):
     fetched = fetch_names(monkeypatch)
     s = make(tmp_path / "data", gpu=setup.Gpu("cuda"))
@@ -1200,6 +1217,7 @@ def run_steps(tmp_path, monkeypatch):
             "denoise_model",
             "better_denoise_model",
             "omniasr_model",
+            "tracks_model",
             "llama_runtime",
             "translation_model",
             "cast_model",

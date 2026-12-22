@@ -700,6 +700,7 @@ pub fn settle(s: &mut AppState, tx: &mut Tx) -> bool {
     }
     changed |= ensure_warm(s);
     changed |= super::playbar::settle(s, tx);
+    changed |= super::editor::settle(s, tx);
     changed |= super::update::settle(s, tx);
     changed |= licence::settle(s);
     changed |= super::api::settle(s);
@@ -1008,8 +1009,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     // Header, background and glass panels are cached textures (`El::cache`): uncached, hovering across the window
     // on a 165 Hz display drew whole frames at 36 W on the GPU against 12 W idle.
     let overlays = overlays(s, p);
-    let dock =
-        super::playbar::view(s, p, cx.layout_with(super::playbar::RAIL, |r| r), cx.env().scale, !overlays.is_empty());
+    let rail = cx.layout_with(super::playbar::RAIL, |r| r);
+    let at = super::playbar::Place { rail, scale: cx.env().scale, covered: !overlays.is_empty() };
+    let dock = super::playbar::view(s, p, at);
     let mut root = el().key("root").w_full().h_full().fill(p.bg_top).child(background(p)).child(
         col().key("chrome").w_full().h_full().child(header(s, p, insets, fit).cache()).child(body).children(dock),
     );
@@ -1021,7 +1023,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         root = root.radius(WINDOW_RADIUS).clip_rounded(WINDOW_RADIUS);
     }
     // The video's picture floats over the page, under every menu and dialog.
-    for layer in super::playbar::overlay(s, p) {
+    let window_h = cx.layout_with("root", |r| r[3]);
+    let row_h = window_h.zip(cx.layout_with(super::editor::TOOLBAR, |r| r[1])).map(|(all, top)| all - top);
+    for layer in super::playbar::overlay(s, p, row_h) {
         root = root.child(layer);
     }
     root = root.children(super::offer::card(s, p));
@@ -1062,6 +1066,7 @@ pub(super) fn overlays(s: &AppState, p: Palette) -> Vec<El> {
     overlays.extend(super::marks::overlay(s, p));
     overlays.extend(super::marks::guide(s, p));
     overlays.extend(super::redub::fold_overlay(s, p));
+    overlays.extend(super::editor::export_menu(s, p));
     overlays.extend(super::refclip::more_overlay(s, &p));
     overlays.extend(super::voiceimport::overlay(s, &p));
     overlays.extend(super::lang::overlay(s, &p)); // after the panels: a language chip inside one opens above it

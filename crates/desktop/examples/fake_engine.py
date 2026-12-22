@@ -327,6 +327,47 @@ def redub_render(data_dir, params):
     return later("redub", "encode", lambda: ("redub.done", redub_result(data_dir, params, fields)))
 
 
+def tracks_file(folder, name, seconds, hz):
+    path = folder / f"{name}.wav"
+    write_tone(path, seconds, hz)
+    peaks = path.with_suffix(".peaks")
+    peaks.write_bytes(bytes([120] * int(seconds * 50)))
+    return {"file": path.name, "path": str(path.absolute()), "peaks": str(peaks.absolute()), "duration_s": seconds}
+
+
+def redub_tracks(data_dir):
+    def finish():
+        folder = data_dir / "tracks" / "0123456789ab"
+        folder.mkdir(parents=True, exist_ok=True)
+        tracks = [
+            {"track": "speaker", "number": k, **tracks_file(folder, f"speaker-{k}", 1.0, 220 * k)} for k in (1, 2)
+        ]
+        tracks += [{"track": k, **tracks_file(folder, k, 1.0, hz)} for k, hz in (("music", 330), ("effects", 550))]
+        project = {
+            "id": folder.name,
+            "folder": str(folder.absolute()),
+            "duration_s": 1.0,
+            "has_video": False,
+            "tracks": tracks,
+        }
+        done = {"path": tracks[0]["path"], "mode": "tracks", "project": project, "duration_s": 1.0, "elapsed_s": 0.3}
+        return "redub.done", done
+
+    return later("redub", "split", finish)
+
+
+def redub_tracks_export(data_dir):
+    def finish():
+        path = data_dir / "outputs" / f"redub_{time.time_ns()}.wav"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_tone(path, 1.0, 440)
+        name = str(path.absolute())
+        done = {"path": name, "path_play": name, "format": "wav", "mode": "tracks", "duration_s": 1.0}
+        return "redub.done", {**done, "source_name": "a.wav", "elapsed_s": 0.2, "video_path": None}
+
+    return later("redub", "mix", finish)
+
+
 def voice_of(params, key="id"):
     voice = next((v for v in VOICES if v["id"] == params.get(key)), None)
     if voice is None:
@@ -752,7 +793,7 @@ def handle(data_dir, req):
                 if params.get("all") or t["id"] == params.get("id"):
                     shutil.rmtree(data_dir / "design" / t["id"])
             result = {"takes": design_takes(data_dir)}
-        elif method in ("video.export", "redub.transcribe", "redub.render", "redub.dub"):
+        elif method in ("video.export", "redub.transcribe", "redub.render", "redub.dub", "redub.tracks"):
             recorded(data_dir, method, params)
             if not Path(params.get("path") or params["parts"][0]["path"]).is_file():
                 raise KeyError(params.get("path"))
@@ -771,11 +812,20 @@ def handle(data_dir, req):
                 )
             elif method == "redub.render":
                 result = redub_render(data_dir, params)
+            elif method == "redub.tracks":
+                result = redub_tracks(data_dir)
             else:
                 if not any(v["id"] == params.get("voice_id") for v in VOICES):
                     raise KeyError("voice")
                 fields = {"mode": "dub", "language": "en", "target_language": params.get("target_language", "en")}
                 result = later("redub", "speak", lambda: ("redub.done", redub_result(data_dir, params, fields)))
+        elif method == "redub.tracks_add":
+            folder = data_dir / "tracks" / params["project"]
+            sound = tracks_file(folder, f"own-{time.time_ns()}", 0.5, 660)
+            result = {**sound, "name": Path(params["path"]).name}
+        elif method == "redub.tracks_export":
+            recorded(data_dir, method, params)
+            result = redub_tracks_export(data_dir)
         elif method in ("video.cancel", "redub.cancel"):
             CANCELLED.add(params.get("job"))
             result = {"cancelled": True}

@@ -13,7 +13,7 @@ reason Personal mode is for **non-commercial use only**; Commercial mode leaves 
 component as well (below). OmniVoice's audio tokenizer adds the Boson Higgs Audio 2 Community License (attribution
 below). The Mel-Band RoFormer and RMVPE weights are MIT but were trained partly on non-commercial data (below). Most of
 the rest is permissive (MIT, Apache-2.0, BSD); some tools and packages are GPL or LGPL, and the fastText language model
-is CC BY-SA.
+and the Bandit v2 weights are CC BY-SA.
 
 ## Speech models and engine
 
@@ -209,6 +209,45 @@ of it is part of this repository or of the app's installers.
   > SOFTWARE.
 
   Paper: Wang, Lu, Won, "Mel-Band RoFormer for Music Source Separation", arXiv:2310.01809.
+
+### Bandit v2 (the optional "Speech, music and effects" component; Edit's Studio)
+
+- **Weights:** `checkpoint-multi.ckpt` by **Karn N. Watcharasupat, Chih-Wei Wu and Iroro Orife** (Netflix), published
+  on Zenodo, <https://doi.org/10.5281/zenodo.12701995>, under **CC BY-SA 4.0**
+  (<https://creativecommons.org/licenses/by-sa/4.0/>), 447 MB. Setup downloads it from Zenodo into
+  `<data>/runtime/models/bandit-v2` (checked by SHA-256); this project uses it unmodified and does not redistribute it.
+  The tracks it splits a recording into are the user's sound, not the model.
+- **Training data:** the authors' Divide and Remaster v3 set, which they built only from material that permits
+  commercial use, derivative works and redistribution (music from the Free Music Archive under public-domain, CC BY,
+  CC BY-SA, Open Audio and Free Art licences; effects from FSD50K under CC0 and CC BY; speech from public speech
+  corpora under open licences) and released under CC BY-SA 4.0. Paper: Watcharasupat, Wu, Orife, "Remastering Divide
+  and Remaster: A Cinematic Audio Source Separation Dataset with Multilingual Support", arXiv:2407.07275.
+- **Model code:** `engine/src/mimvox_engine/bandit.py` is changed from <https://github.com/kwatcharasupat/bandit-v2>
+  (commit `d5563d9`), **Apache-2.0** (<https://www.apache.org/licenses/LICENSE-2.0>): the training parts are left out,
+  `torch.stft` replaces torchaudio, and the musical bands are computed without librosa. The file says so at its top.
+
+### Nemotron 3 Diarization (the "Speech, music and effects" component: who speaks when)
+
+- **Weights:** `nvidia/Nemotron-3-Diarization` (NVIDIA) on Hugging Face, under the **OpenMDW License, version 1.1**
+  (<https://openmdw.ai/license/1-1/>), 397 MB. It allows use, modification and redistribution for any purpose without
+  fees and puts no conditions on the output; a redistributed copy must keep the licence and the notices, and its rights
+  end for whoever sues over patents or copyright in the model. The model card calls the model ready for commercial and
+  non-commercial use. Setup downloads it into `<data>/runtime/models/nemotron-3-diarization` (checked by SHA-256); this
+  project uses it unmodified and does not redistribute it.
+- **Training data** (model card): about 10,000 hours of real conversations, among them Fisher, AMI, ICSI, VoxConverse,
+  AISHELL-4, AliMeeting and YODAS, and simulated mixtures.
+- **Model code:** the one in Hugging Face transformers (Apache-2.0).
+
+### MossFormer2 (the "Speech, music and effects" component: two people speaking at once)
+
+- **Weights:** `alibabasglab/MossFormer2_SS_16K` (Speech Lab, Alibaba Group) on Hugging Face, **Apache-2.0**, 670 MB.
+  Setup downloads it into `<data>/runtime/models/mossformer2` (checked by SHA-256); this project uses it unmodified
+  and does not redistribute it.
+- **Training data** (model card): "large scale datasets including open-sourced and private data", not named further.
+- **Model code:** `engine/src/mimvox_engine/mossformer2.py` is changed from
+  <https://github.com/modelscope/ClearerVoice-Studio> (commit `6b3774d`), **Apache-2.0**: only what separation needs
+  is kept, and the rotary embedding is written anew. Paper: Zhao et al., "MossFormer2: Combining Transformer and
+  RNN-Free Recurrent Network for Enhanced Time-Domain Monaural Speech Separation", arXiv:2312.11825.
 
 ### llama.cpp (translation and Character voices) and Gemma 4 (the optional "Character voices" component)
 

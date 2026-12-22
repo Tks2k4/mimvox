@@ -400,6 +400,37 @@ WHISPER_URL = f"https://openaipublic.azureedge.net/main/whisper/models/{WHISPER_
 ROFORMER_DIR = "mel-band-roformer"
 ROFORMER_URL = "https://huggingface.co/KimberleyJSN/melbandroformer/resolve/ac9b0614ab3cd7f77219e18ba494dfd93956c348/{}"
 ROFORMER = ("MelBandRoformer.ckpt", 913_106_900, "87201f4d31afb5bc79993230fc49446918425574db48c01c405e44f365c7559e")
+# Bandit v2 (weights CC BY-SA 4.0) splits a recording into speech, music and effects; Nemotron 3 Diarization
+# (OpenMDW-1.1) finds who speaks when, MossFormer2 (Apache-2.0) separates two people speaking at once.
+DIARIZE_URL = "https://huggingface.co/nvidia/Nemotron-3-Diarization/resolve/52a432672732425e4c19765b9fec9b5810e6f4ba/{}"
+# The folder, the URL and the file with its size and SHA-256.
+TRACKS_FILES = (
+    (
+        "bandit-v2",
+        "https://zenodo.org/records/12701995/files/{}?download=1",
+        ("checkpoint-multi.ckpt", 446_680_129, "abcfccf65446752a057f4a302c941479a54b7560ebf8d7bca039d2ea98e64cfc"),
+    ),
+    (
+        "mossformer2",
+        "https://huggingface.co/alibabasglab/MossFormer2_SS_16K/resolve/407cb030cd66340918ebb6c8cc63b18f8592cdbe/{}",
+        ("last_best_checkpoint.pt", 670_353_271, "00a3a48bda492db1e829b85dd443f8f43a43039a3e90f1a24962ea9caf14a11a"),
+    ),
+    (
+        "nemotron-3-diarization",
+        DIARIZE_URL,
+        ("config.json", 1_458, "dd795ec07ffa09acf18d231aa3fa8642aa5c521760953754e02559a7413b6873"),
+    ),
+    (
+        "nemotron-3-diarization",
+        DIARIZE_URL,
+        ("processor_config.json", 623, "91726746788a024a2f0f2f699a6c3667f0d74e6a0e9288fc44fe3018e23af68e"),
+    ),
+    (
+        "nemotron-3-diarization",
+        DIARIZE_URL,
+        ("model.safetensors", 396_954_592, "c074d86335b3b794f8fa5edc25594558f128bdb3914d27806a3a5a2e44963cb6"),
+    ),
+)
 # Omnilingual ASR (Meta, Apache-2.0), the 1B CTC model: writes down the languages Whisper gets wrong.
 OMNIASR_DIR = "omniasr"
 OMNIASR_URL = "https://huggingface.co/hf-audio/omniasr-ctc-1b-v2/resolve/9e5b822cfca5bdbb03d8a0d42ff736189e15f5b2/{}"
@@ -578,6 +609,7 @@ COMPONENTS = (
     "native_accent",  # Chatterbox's voice converter: the native accent of voices that are not trained
     "music_removal",  # Mel-Band RoFormer: background music out of media files
     "omniasr",  # Omnilingual ASR: speech recognition where Whisper gets the language wrong
+    "tracks",  # Edit's Studio: Bandit v2, Nemotron 3 Diarization and MossFormer2
     "better_noise_removal",  # Inworld Voice Isolator: cleaner takes than DPDFNet2, slow without a GPU
     "ukrainian",  # HolosTTS: Ukrainian with exact word stress
     "voxcpm",
@@ -599,6 +631,7 @@ STEP_COMPONENTS = {
     "better_translation": "better_translation",
     "separation": "music_removal",
     "omniasr": "omniasr",
+    "tracks": "tracks",
     "cast_model": "cast",
     "zero_shot_vc": "native_accent",
     "holos_env": "ukrainian",
@@ -615,6 +648,7 @@ MODEL_STEPS = {
     "better_denoise",
     "separation",
     "omniasr",
+    "tracks",
     "translation",
     "better_translation",
     "cast_model",
@@ -1551,6 +1585,7 @@ class Setup:
             "translation": lambda: HYMT["translation"][3],
             "better_translation": lambda: HYMT["better_translation"][3],
             "separation": lambda: ROFORMER[1],
+            "tracks": lambda: sum(size for _dir, _url, (_name, size, _sha) in TRACKS_FILES),
             "omniasr": lambda: sum(
                 size for name, size, _ in OMNIASR_FILES if not (models / OMNIASR_DIR / name).is_file()
             ),
@@ -1661,6 +1696,7 @@ class Setup:
             "better_translation": self.translation_file("better_translation").is_file,
             "separation": (models / ROFORMER_DIR / ROFORMER[0]).is_file,
             "omniasr": self.has_omniasr,
+            "tracks": lambda: has_tracks(models),
             "llama": self.has_llama,
             "cast_model": (models / CAST_DIR / CAST_FILE).is_file,
             "zero_shot_vc": self.has_zero_shot_vc,
@@ -1939,8 +1975,8 @@ class Setup:
         return shutil.disk_usage(self._existing_parent(self.data_dir)).free / 1e9
 
     def resolve_components(self, args: argparse.Namespace) -> None:
-        """``--components``, else what an earlier run installed, else everything but better_noise_removal and omniasr
-        (better_translation only with an NVIDIA, AMD or Intel GPU); then ``--add``, ``--better-translation`` and
+        """``--components``, else what an earlier run installed, else everything but better_noise_removal, omniasr and
+        tracks (better_translation only with an NVIDIA, AMD or Intel GPU); then ``--add``, ``--better-translation`` and
         ``--no-zero-shot-vc``. ``speech`` is always in; better_noise_removal never without a graphics card."""
 
         def parse(value: str) -> set[str]:
@@ -1959,7 +1995,7 @@ class Setup:
             # an older setup (after a downgrade) drops the components it does not know from runtime.toml
             chosen = set(previous) | {n for n in CLONE_MODELS if (self.clone_models_dir(n) / CLONE_STAMP).is_file()}
         else:
-            chosen = set(COMPONENTS) - {"better_noise_removal", "omniasr"}
+            chosen = set(COMPONENTS) - {"better_noise_removal", "omniasr", "tracks"}
         if (
             "better_translation" in chosen
             and self.gpu.backend not in GPU_BACKENDS
@@ -2011,6 +2047,7 @@ class Setup:
             "native_accent": "native accent",
             "music_removal": "music removal",
             "omniasr": "speech recognition for the languages Whisper gets wrong (Omnilingual ASR)",
+            "tracks": "each speaker, the music and the effects as separate tracks (Bandit v2, MossFormer2)",
             "better_noise_removal": "better noise removal (Inworld Voice Isolator)",
             "ukrainian": "Ukrainian speech (HolosTTS)",
             "voxcpm": "VoxCPM2 voice cloning",
@@ -2748,6 +2785,7 @@ class Setup:
             "native_accent": self._converter_paths(),
             "music_removal": [self.models_dir / ROFORMER_DIR],
             "omniasr": [self.models_dir / OMNIASR_DIR],
+            "tracks": [self.models_dir / folder for folder in dict.fromkeys(f[0] for f in TRACKS_FILES)],
             "better_noise_removal": [self.models_dir / ISOLATOR_DIR],
             "ukrainian": [self.holos_venv.parent, self.holos_models],
             "cast": [*llama, self.models_dir / CAST_DIR],
@@ -2914,6 +2952,20 @@ class Setup:
         say(f"Music-removal model (Mel-Band RoFormer): downloading (about {size / 1e6:.0f} MB, resumable)...")
         expect_download(size)
         fetch_checked(ROFORMER_URL.format(name), target, sha, "the music-removal model")
+
+    def tracks_model(self) -> None:
+        if has_tracks(self.models_dir):
+            say("Track-splitting models (Bandit v2, Nemotron 3 Diarization, MossFormer2): present.")
+            return
+        missing = [f for f in TRACKS_FILES if not (self.models_dir / f[0] / f[2][0]).is_file()]
+        total = sum(size for _dir, _url, (_name, size, _sha) in missing)
+        say(
+            "Track-splitting models (Bandit v2, Nemotron 3 Diarization, MossFormer2): downloading "
+            f"(about {total / 1e6:.0f} MB, resumable)..."
+        )
+        expect_download(total)
+        for folder, url, (name, _size, sha) in missing:
+            fetch_checked(url.format(name), self.models_dir / folder / name, sha, "the track-splitting models")
 
     def has_omniasr(self) -> bool:
         return all((self.models_dir / OMNIASR_DIR / name).is_file() for name, _size, _sha in OMNIASR_FILES)
@@ -3460,6 +3512,8 @@ class Setup:
             say("Better noise removal model: not downloaded yet (run setup again to add it).")
         if has("omniasr") and not self.has_omniasr():
             say("Omnilingual ASR: not downloaded yet (run setup again to add it).")
+        if has("tracks") and not has_tracks(self.models_dir):
+            say("Track-splitting model (Bandit v2): not downloaded yet (run setup again to add it).")
         if has("music_removal"):
             separator = self.models_dir / ROFORMER_DIR / ROFORMER[0]
             if separator.is_file():
@@ -3547,6 +3601,10 @@ class Setup:
         else:
             lines.append(f"  cd {shlex_quote(str(app))} && cargo run --release")
         return lines
+
+
+def has_tracks(models: Path) -> bool:
+    return all((models / folder / name).is_file() for folder, _url, (name, _size, _sha) in TRACKS_FILES)
 
 
 def fetch_checked(url: str, target: Path, sha256: str, label: str) -> None:
@@ -3895,6 +3953,7 @@ def remove_components(setup: Setup, value: str) -> int:
         "native_accent": "Native accent",
         "music_removal": "Music removal",
         "omniasr": "Omnilingual ASR",
+        "tracks": "Speech, music and effects",
         "better_noise_removal": "Better noise removal",
         "ukrainian": "Ukrainian speech",
         "cast": "Character voices",
@@ -3908,6 +3967,7 @@ def remove_components(setup: Setup, value: str) -> int:
         "native_accent": t("setup.step.remove_native_accent"),
         "music_removal": t("setup.step.remove_music_removal"),
         "omniasr": t("setup.step.remove_omniasr"),
+        "tracks": t("setup.step.remove_tracks"),
         "better_noise_removal": t("setup.step.remove_better_noise_removal"),
         "ukrainian": t("setup.step.remove_ukrainian"),
         "cast": t("setup.step.remove_cast"),
@@ -4184,6 +4244,8 @@ def run_setup(args: argparse.Namespace) -> int:
             plan.append(("separation", "Music removal model", t("setup.step.separation")))
         if has("omniasr"):
             plan.append(("omniasr", "Speech recognition (Omnilingual ASR)", t("setup.step.omniasr")))
+        if has("tracks"):
+            plan.append(("tracks", "Track-splitting model", t("setup.step.tracks")))
         if has("better_noise_removal"):
             plan.append(("better_denoise", "Better noise removal model", t("setup.step.better_denoise")))
     llama = any(map(has, LLAMA_COMPONENTS))
@@ -4263,12 +4325,14 @@ def run_setup(args: argparse.Namespace) -> int:
                 attempt("separation", setup.separation_model)
             if has("omniasr"):
                 attempt("omniasr", setup.omniasr_model)
+            if has("tracks"):
+                attempt("tracks", setup.tracks_model)
             if has("better_noise_removal"):
                 attempt("better_denoise", setup.better_denoise_model)
             elif setup.gpu.backend == "cpu":
                 _pathcheck().remove_tree(setup.models_dir / ISOLATOR_DIR, ignore_errors=True)  # an older CPU setup's
     else:
-        skipped("omnivoice", "whisper", "denoise", "separation", "omniasr", "better_denoise")
+        skipped("omnivoice", "whisper", "denoise", "separation", "omniasr", "tracks", "better_denoise")
     if llama and attempt("llama", setup.llama_runtime):
         if models:
             for name in ("translation", "better_translation"):
