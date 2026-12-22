@@ -1627,7 +1627,7 @@ fn engine_pill(s: &AppState, p: Palette, fit: HeaderFit) -> El {
     }
     pill.hover(p.glass_hover)
         .focusable(true)
-        .on_press(super::settings::open)
+        .on_press_tx(super::settings::open_from_bar)
         .child(icon_el(&icons::SLIDERS, 14.0, p.text_dim).a11y_hidden())
 }
 
