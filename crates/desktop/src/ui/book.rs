@@ -1309,7 +1309,7 @@ fn link_book(s: &mut AppState) {
 }
 
 /// The cells of a chapter read into the book: how far, read again, play.
-fn read_cells(s: &AppState, p: Palette, mut r: El, b: &BookSummary, c: &BookChapterRow, include: bool) -> El {
+fn read_cells(s: &AppState, p: Palette, mut r: El, meta: El, b: &BookSummary, c: &BookChapterRow) -> El {
     let idx = c.index;
     let running = b.status == "running";
     let (mark, help): (El, String) = match c.status.as_str() {
@@ -1334,10 +1334,9 @@ fn read_cells(s: &AppState, p: Palette, mut r: El, b: &BookSummary, c: &BookChap
             reread(s, None, Some(vec![idx]))
         }));
     }
-    r = r.child(
-        el().key(format!("book-state{idx}")).size(28.0, 28.0).center().label(help.clone()).help(help).child(mark),
-    );
-    r = r.child(if c.status == "done" {
+    let state =
+        el().key(format!("book-state{idx}")).size(28.0, 28.0).center().label(help.clone()).help(help).child(mark);
+    if c.status == "done" {
         let playing = chapter_playing(s, idx);
         let btn = el()
             .key(format!("book-play{idx}"))
@@ -1351,11 +1350,10 @@ fn read_cells(s: &AppState, p: Palette, mut r: El, b: &BookSummary, c: &BookChap
             .motion(motion::UI)
             .on_press(move |s: &mut AppState| play_chapter(s, idx))
             .child(icon_el(if playing { &icons::PAUSE } else { &icons::PLAY }, 12.0, p.on_accent));
-        accent_glass(p, btn)
+        r.child(state).child(meta).child(accent_glass(p, btn))
     } else {
-        el()
-    });
-    if !include { r.opacity(0.7) } else { r }
+        r.child(meta).child(state)
+    }
 }
 
 /// The draft's voices and Output choices, for the chapters its book reads from now on (resumed, read again).
@@ -3365,33 +3363,44 @@ fn draft_row(s: &AppState, p: Palette, i: usize, c: &DraftChapter, last: bool) -
         .hover(p.glass_hover)
         .child(check_box(p, format!("book-inc{i}"), c.include, move |s| toggle_include(s, i)))
         .child(text(format!("{}", i + 1)).font(ty::NUM).color(p.text_faint).w(26.0))
-        .child(el().grow(1.0).min_w(0.0).child(title))
+        .child(el().grow(1.0).min_w(0.0).child(title));
+    // One cell follows the count in every row, so the counts line up; `min_w` holds "5,150 words · 36 min".
+    let count = row()
+        .min_w(112.0)
+        .justify_end()
         .child(text(meta).font(ty::CAPTION).color(p.text_faint).help(t("book.chapter_meta_help")));
+    let mut cells = row().gap(10.0).center_y();
     if s.book.voices > 1 {
         let speechless = s.book.cast.speechless.contains(&chapter_fingerprint(c));
-        r = r.child(if chapter_searched(s, c) {
+        if chapter_searched(s, c) {
             let (help, color) =
                 if speechless { (t("book.no_dialogue"), p.warn) } else { (t("book.speakers_found"), p.accent) };
-            el().key(format!("book-searched{i}"))
-                .size(28.0, 28.0)
-                .center()
-                .label(help.clone())
-                .help(help)
-                .child(icon_el(&icons::BRAIN, 15.0, color))
-        } else {
-            el()
-        });
+            cells = cells.child(
+                el().key(format!("book-searched{i}"))
+                    .size(28.0, 28.0)
+                    .center()
+                    .label(help.clone())
+                    .help(help)
+                    .child(icon_el(&icons::BRAIN, 15.0, color)),
+            );
+        }
     }
+    let meta = cells.child(count);
     if let Some((b, row)) = book_row(s, c) {
-        return read_cells(s, p, r, b, row, c.include);
+        r = read_cells(s, p, r, meta, b, row);
+    } else {
+        if !last {
+            r = r.child(small_icon(p, format!("book-merge{i}"), &MERGE, &t("book.join_next"), move |s| {
+                merge_next(s, i)
+            }));
+        }
+        r = r
+            .child(small_icon(p, format!("book-split{i}"), &SPLIT, &t("book.split_chapter"), move |s| split(s, i)))
+            .child(meta)
+            .child(small_icon(p, format!("book-remove{i}"), &icons::TRASH, &t("book.remove_chapter"), move |s| {
+                remove_chapter(s, i)
+            }));
     }
-    r = r.child(small_icon(p, format!("book-split{i}"), &SPLIT, &t("book.split_chapter"), move |s| split(s, i)));
-    if !last {
-        r = r.child(small_icon(p, format!("book-merge{i}"), &MERGE, &t("book.join_next"), move |s| merge_next(s, i)));
-    }
-    r = r.child(small_icon(p, format!("book-remove{i}"), &icons::TRASH, &t("book.remove_chapter"), move |s| {
-        remove_chapter(s, i)
-    }));
     if !c.include {
         r = r.opacity(0.7);
     }
